@@ -122,10 +122,10 @@ user must be able to write there.
 ### Docker (any Linux, TrueNAS SCALE)
 
 A ready image is published at `ghcr.io/scotylucas/squadvoice-server` (`latest`, or a
-version tag). Data lives in `/data`; the container runs as uid/gid 568.
+version tag). Data lives in `/data`. The container gives that folder to uid/gid 568
+(override with `PUID` / `PGID`) and runs the server as that user.
 
 ```bash
-sudo mkdir -p /srv/squadvoice && sudo chown 568:568 /srv/squadvoice
 docker run -d --name squadvoice --restart unless-stopped --network host \
   -e TZ=Europe/Budapest -v /srv/squadvoice:/data ghcr.io/scotylucas/squadvoice-server:latest
 docker logs -f squadvoice          # fingerprint and admin token

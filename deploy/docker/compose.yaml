@@ -1,7 +1,6 @@
 # SquadVoice server with Docker Compose on any Linux host (builds the image
 # from ../../server/Dockerfile).
 #
-#   mkdir -p data && sudo chown 568:568 data
 #   docker compose up -d --build
 #   docker compose logs -f        # fingerprint and admin token
 #

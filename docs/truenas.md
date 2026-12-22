@@ -9,15 +9,17 @@ ghcr.io/scotylucas/squadvoice-server:latest
 
 (built by GitHub Actions from `server/Dockerfile` on every push to `main`).
 
-## 1. Dataset for the data
+## 1. Storage for the data
 
-1. **Datasets → Add Dataset** under your pool, e.g. `tank/apps/squadvoice`.
-   Dataset preset: **Apps**.
-2. Make sure the **apps** user (uid 568) may write it: **Edit Permissions**, owner user
-   and group `apps`, apply. With the "Apps" preset this is usually already the case.
+Config (`squadvoice.toml`), database, certificate, admin token and logs are stored in
+the container's `/data`. Either:
 
-Config (`squadvoice.toml`), database, certificate, admin token and logs are stored here.
-Back up this dataset (snapshots) to keep channels, chat history and the certificate.
+- let TrueNAS create it: Storage type **ixVolume** (simplest), or
+- use your own dataset (easier to browse and snapshot): **Datasets → Add Dataset**, e.g.
+  `tank/apps/squadvoice`, preset **Apps**, and Storage type **Host Path**.
+
+The container starts as root only to give `/data` to the unprivileged user 568 (`apps`)
+and then runs the server as that user, so the folder's owner doesn't matter.
 
 ## 2. Install the app
 
@@ -31,11 +33,11 @@ Back up this dataset (snapshots) to keep channels, chat history and the certific
 | | Pull Policy | Always pull an image even if it is present on the host (to get updates) |
 | Container Configuration | Timezone | `Europe/Budapest` |
 | | Restart Policy | Unless Stopped |
-| Security Context | Custom User | enabled, User ID `568`, Group ID `568` |
+| Security Context | Custom User | leave **disabled** (the image switches to uid 568 itself) |
 | Network Configuration | Host Network | **enabled** (no port forwards are needed then) |
-| Storage Configuration | Add → Type | Host Path |
+| Storage Configuration | Add → Type | ixVolume (dataset name e.g. `data`) **or** Host Path |
 | | Mount Path | `/data` |
-| | Host Path | `/mnt/tank/apps/squadvoice` (your dataset) |
+| | Host Path (Host Path only) | `/mnt/tank/apps/squadvoice` (your dataset) |
 
 Leave everything else at its default and click **Install**.
 
@@ -45,7 +47,7 @@ and paste [`deploy/truenas/squadvoice.yaml`](../deploy/truenas/squadvoice.yaml)
 
 ## 3. First start
 
-Open **Apps → squadvoice → Logs** (or `squadvoice.log`/`logs/` in the dataset). It shows:
+Open **Apps → squadvoice → Logs** (or `logs/` in the data folder). It shows:
 
 - the **certificate fingerprint**, which clients ask you to confirm on first connect,
 - the one-time **admin token**, also stored in `admin-token.txt` in the dataset.
@@ -71,7 +73,16 @@ UPnP, double NAT and CGNAT.
 - Stopping the app stops the server gracefully (clients are notified, UPnP mappings are
   removed).
 - **New admin token** (if nobody is admin anymore): Apps → squadvoice → Shell, then
-  `squadvoice-server new-admin-token -config /data/squadvoice.toml`.
+  `su-exec 568:568 squadvoice-server new-admin-token -config /data/squadvoice.toml`.
+
+## Troubleshooting
+
+- **The app keeps restarting / doesn't start:** check **Logs**. An
+  `error: /data is not writable` line means *Custom User* is enabled while the folder
+  belongs to another user: disable Custom User (recommended) or give the dataset to
+  `apps` (568).
+- Images older than the entrypoint change ran as uid 568 directly and failed with
+  `permission denied` on ixVolume storage. **Update** the app to get the current image.
 
 ## Without host networking
 

@@ -1,9 +1,9 @@
 # SquadVoice on TrueNAS SCALE 24.10+ (Apps -> Discover Apps -> ⋮ -> Install via YAML).
 # The same settings can be entered in the "Custom App" form; see docs/truenas.md.
 #
-# Change /mnt/tank/apps/squadvoice to your dataset path (owned by the "apps"
-# user, uid/gid 568). Config, database, certificate, admin token and logs are
-# kept there.
+# Change /mnt/tank/apps/squadvoice to your dataset path. Config, database,
+# certificate, admin token and logs are kept there. The container makes the
+# folder owned by uid/gid 568 ("apps") and runs the server as that user.
 
 services:
   squadvoice:
@@ -12,7 +12,6 @@ services:
     # Host networking: the server sees the NAS's real addresses (needed for
     # WebRTC media and UPnP). Ports used: TCP 9988, UDP 9987.
     network_mode: host
-    user: "568:568"
     environment:
       TZ: Europe/Budapest
     volumes:
