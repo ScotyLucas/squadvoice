@@ -85,7 +85,7 @@ func Default() *Config {
 		},
 		Network: NetworkConfig{
 			SignalingPort: 9988,
-			MediaPort:     9987,
+			MediaPort:     9988, // same number as signaling: TCP and UDP don't collide
 			UPnP:          true,
 		},
 		TLS: TLSConfig{

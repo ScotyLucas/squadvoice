@@ -10,7 +10,7 @@ services:
     image: ghcr.io/scotylucas/squadvoice-server:latest
     restart: unless-stopped
     # Host networking: the server sees the NAS's real addresses (needed for
-    # WebRTC media and UPnP). Ports used: TCP 9988, UDP 9987.
+    # WebRTC media and UPnP). Port used: 9988, TCP and UDP.
     network_mode: host
     environment:
       TZ: Europe/Budapest

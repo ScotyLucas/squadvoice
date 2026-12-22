@@ -5,7 +5,7 @@
 #   docker compose logs -f        # fingerprint and admin token
 #
 # Host networking is recommended: WebRTC media and UPnP need the host's real
-# addresses. Ports: TCP 9988 (signaling), UDP 9987 (media).
+# addresses. Port: 9988, TCP (signaling) and UDP (media).
 
 services:
   squadvoice:
@@ -25,4 +25,4 @@ services:
     # connect to.
     # ports:
     #   - "9988:9988/tcp"
-    #   - "9987:9987/udp"
+    #   - "9988:9988/udp"

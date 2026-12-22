@@ -7,7 +7,8 @@ imports code from the other; both implement this spec.
 - Protocol version: **1**
 - Signaling transport: WebSocket over TLS, `wss://<host>:9988/ws` (port configurable)
 - Media transport: WebRTC (ICE/DTLS-SRTP) to the server's SFU, all media on a single
-  UDP port, default **9987** (ICE UDP mux, configurable)
+  UDP port, default **9988** (ICE UDP mux, configurable; the same number as the TCP
+  signaling port by default, which doesn't collide because the protocols differ)
 - Encoding: UTF-8 JSON, one message per WebSocket text frame. Binary frames are rejected.
 - Max frame size: 64 KiB. Larger frames close the connection with code `1009`.
 
@@ -223,7 +224,7 @@ Failed password attempts are rate limited per IP (5/min).
     "my_server_group": "guest",
     "channels": [ /* Channel objects, §4.1, all channels */ ],
     "clients":  [ /* Client objects, §5.1, all connected clients incl. self */ ],
-    "ice": { "servers": [], "media_port": 9987 }
+    "ice": { "servers": [], "media_port": 9988 }
 } }
 ```
 

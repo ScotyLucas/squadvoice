@@ -28,6 +28,6 @@ ENV PUID=568 PGID=568
 WORKDIR /data
 VOLUME /data
 # Signaling (TLS WebSocket) and media (WebRTC, single UDP port).
-EXPOSE 9988/tcp 9987/udp
+EXPOSE 9988/tcp 9988/udp
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["docker-entrypoint.sh"]

@@ -45,7 +45,7 @@ jobs:
             type=sha,format=short
           labels: |
             org.opencontainers.image.title=SquadVoice server
-            org.opencontainers.image.description=Self-hosted voice chat server (TCP 9988 signaling, UDP 9987 media)
+            org.opencontainers.image.description=Self-hosted voice chat server (port 9988: TCP signaling, UDP media)
 
       - name: Version
         run: |

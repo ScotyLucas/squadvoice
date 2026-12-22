@@ -14,13 +14,16 @@ The server is a single executable with no runtime dependencies. It runs on Linux
 | Port | Protocol | Used for | Configurable as |
 |------|----------|----------|-----------------|
 | **9988** | **TCP** | Signaling: login, channel tree, chat (TLS WebSocket) | `network.signaling_port` |
-| **9987** | **UDP** | All voice and screen sharing (WebRTC, one port for everyone) | `network.media_port` |
+| **9988** | **UDP** | All voice and screen sharing (WebRTC, one port for everyone) | `network.media_port` |
 
 Both ports must be reachable from the clients. If people connect from outside your
 network, forward **both** on your router to the server machine (same port numbers),
 and allow both in the server's firewall.
 
-The client connects to `address:9988`. Media then flows over UDP 9987 to the same
+By default both use the number **9988**: TCP and UDP ports are separate, so one number
+is enough to remember, forward and allow (for both protocols).
+
+The client connects to `address:9988`. Media then flows over UDP 9988 to the same
 address, so if signaling works but voice shows "Voice connection failed", the UDP port is
 the problem.
 
@@ -63,7 +66,7 @@ Open **PowerShell or Command Prompt as administrator** in the server folder:
 
 This registers the Windows service **"SquadVoice Server"** (automatic start, delayed
 until the network is up, restarted on failure). It also adds Windows Firewall rules for TCP 9988 and
-UDP 9987, limited to this executable, and starts the service. It keeps using the
+UDP 9988, limited to this executable, and starts the service. It keeps using the
 `squadvoice.toml` next to the executable, or the one given with `-config`.
 
 ```powershell
@@ -85,7 +88,7 @@ server should be reachable from the internet). If you clicked "Cancel", either r
 .\squadvoice-server-windows-amd64.exe add-firewall-rule      # as administrator
 # or by hand:
 netsh advfirewall firewall add rule name="SquadVoice Server" dir=in action=allow protocol=TCP localport=9988
-netsh advfirewall firewall add rule name="SquadVoice Server" dir=in action=allow protocol=UDP localport=9987
+netsh advfirewall firewall add rule name="SquadVoice Server" dir=in action=allow protocol=UDP localport=9988
 ```
 
 `remove-firewall-rule` deletes the rules again (`uninstall` does it too, unless you pass `-no-firewall`).
@@ -132,7 +135,7 @@ docker logs -f squadvoice          # fingerprint and admin token
 ```
 
 Use **host networking** (WebRTC media and UPnP need the host's real addresses). With
-port mapping instead (`-p 9988:9988/tcp -p 9987:9987/udp`, same numbers inside and
+port mapping instead (`-p 9988:9988/tcp -p 9988:9988/udp`, same numbers inside and
 outside), set `upnp = false` in `squadvoice.toml`. Voice still works because clients
 also send media to the address they connected to. A Compose file that builds the image
 locally is in [`deploy/docker/compose.yaml`](../deploy/docker/compose.yaml). For
@@ -142,7 +145,7 @@ TrueNAS SCALE step by step, see [truenas.md](truenas.md).
 
 ### Router port forwarding
 
-Forward **TCP 9988** and **UDP 9987** to the LAN address of the server machine. Use the
+Forward port **9988 for both TCP and UDP** to the LAN address of the server machine. Use the
 same external and internal port numbers. Give the server machine a fixed LAN address (DHCP
 reservation in the router), otherwise the forwarding breaks when its address changes.
 
@@ -212,7 +215,7 @@ Those changes are written back to this file.
 [network]
   bind_address = ""                # listen address, empty = all interfaces
   signaling_port = 9988            # TCP
-  media_port = 9987                # UDP
+  media_port = 9988                # UDP
   public_ip = ""                   # advertise this public IPv4 for media (normally empty)
   upnp = true                      # try to forward the ports on the router
 
@@ -233,7 +236,7 @@ Those changes are written back to this file.
 | Symptom | Likely cause |
 |---------|--------------|
 | Client: "Could not connect: connection timed out" | TCP 9988 not reachable: firewall on the server, missing port forwarding, wrong address, CGNAT. |
-| Connects, but "Voice connection failed (is the UDP port reachable?)" | UDP 9987 blocked or not forwarded. Check firewall rules for **UDP**. |
+| Connects, but "Voice connection failed (is the UDP port reachable?)" | UDP 9988 blocked or not forwarded. Check firewall rules for **UDP**. |
 | "WARNING: server certificate changed" | The `.pem` files were replaced or deleted, or someone intercepts the connection. Only accept if you know why. |
 | Wrong server password / banned | Shown by the client; bans can be lifted under Server administration → Bans. |
 | Lost the admin token / nobody is admin | `squadvoice-server new-admin-token` creates a new one-time token (also while the server runs) and prints it. |

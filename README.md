@@ -6,7 +6,7 @@ no central accounts. You run the server, and your identity is a key pair on your
 computer.
 
 - **Server:** one downloadable executable for Linux (amd64/arm64), Windows Server and
-  Windows desktop. Go, pure-Go SQLite, Pion WebRTC SFU. Two ports: TCP 9988, UDP 9987.
+  Windows desktop. Go, pure-Go SQLite, Pion WebRTC SFU. One port number: 9988 (TCP and UDP).
 - **Client:** desktop app for Windows (Tauri v2 + React). Hungarian and English UI.
 
 ## Features
@@ -35,7 +35,7 @@ computer.
    **certificate fingerprint** and a one-time **admin token**.
 3. Players install the SquadVoice app, connect to your address (`host` or `host:9988`),
    check the fingerprint, and trust it. Redeem the admin token with **Use privilege token**.
-4. For people outside your network, forward **TCP 9988 and UDP 9987** on your router (the
+4. For people outside your network, forward port **9988 (TCP and UDP)** on your router (the
    server also tries UPnP and logs whether it worked), and allow both in the firewall.
 
 To keep it running in the background, install it as a service:
@@ -54,7 +54,7 @@ squadvoice-server install               install + start as a service (Windows se
                                         "SquadVoice Server" / systemd squadvoice-server.service)
 squadvoice-server uninstall             remove the service (data is kept)
 squadvoice-server start|stop|restart|status
-squadvoice-server add-firewall-rule     open TCP 9988 / UDP 9987 (netsh, ufw or firewalld)
+squadvoice-server add-firewall-rule     open port 9988 TCP + UDP (netsh, ufw or firewalld)
 squadvoice-server remove-firewall-rule
 squadvoice-server new-admin-token       issue a new one-time admin token
 squadvoice-server version

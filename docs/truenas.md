@@ -58,11 +58,11 @@ is the default) and redeem the token with **Use privilege token**.
 ## 4. Ports, internet access
 
 With host networking the server listens directly on the NAS: **TCP 9988** and
-**UDP 9987**. They don't collide with the TrueNAS web UI (80/443). If another app uses
+**UDP 9988**. They don't collide with the TrueNAS web UI (80/443). If another app uses
 them, change `signaling_port` / `media_port` in `squadvoice.toml` in the dataset and
 restart the app.
 
-For players outside your network, forward TCP 9988 and UDP 9987 on your router to the
+For players outside your network, forward port 9988 (TCP and UDP) on your router to the
 NAS. The server also tries UPnP and logs the result. See [hosting.md](hosting.md) for
 UPnP, double NAT and CGNAT.
 
@@ -87,6 +87,6 @@ UPnP, double NAT and CGNAT.
 ## Without host networking
 
 If you prefer a bridged network: disable Host Network, add port forwards **9988 TCP**
-and **9987 UDP** (same numbers inside and outside), and set `upnp = false` in
+and **9988 UDP** (same numbers inside and outside), and set `upnp = false` in
 `squadvoice.toml`. Voice still works because clients also send media to the address
 they connected to.

@@ -27,7 +27,7 @@ type fakeMedia struct {
 
 func newFakeMedia() *fakeMedia { return &fakeMedia{peers: map[int]func(string, any){}} }
 
-func (f *fakeMedia) Port() int { return 9987 }
+func (f *fakeMedia) Port() int { return 9988 }
 func (f *fakeMedia) AddPeer(id int, send func(string, any)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -108,7 +108,7 @@ func TestMediaRouting(t *testing.T) {
 	a, wa := ts.login("Alice")
 	b, wb := ts.login("Bob")
 	A, B := wa.ClientID, wb.ClientID
-	if wa.ICE.MediaPort != 9987 {
+	if wa.ICE.MediaPort != 9988 {
 		t.Fatalf("welcome media_port = %d", wa.ICE.MediaPort)
 	}
 	fm.waitState(t, "same channel", func(r map[int][]int, al map[int]bool, n int) bool {
