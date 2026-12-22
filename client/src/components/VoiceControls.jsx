@@ -24,7 +24,7 @@ export function VoiceControls({ self, connected, voice, audio, pttError, screen,
       if (pttError) [status, warn] = [t('voice.pttError', { key: formatShortcut(audio.pttKey) }), true];
       else if (!audio.pttKey) [status, warn] = [t('voice.pttNoKey'), true];
       else status = t('voice.pttHint', { key: formatShortcut(audio.pttKey) });
-    } else status = t('voice.vadActive');
+    } else status = t(audio.mode === 'continuous' ? 'voice.continuousActive' : 'voice.vadActive');
   }
   const showMeter = connected && voice.status === 'connected' && !voice.micError && !muted && !deafened;
 

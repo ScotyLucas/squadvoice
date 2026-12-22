@@ -51,14 +51,16 @@ export function clientMenu(state, t, c, a) {
   const { me, has, channelAdminOf, canActOn } = permissionHelpers(state);
   const items = [];
   const self = c.client_id === state.selfId;
-  if (c.screen_sharing && !self && c.channel_id === me?.channel_id) items.push({ label: t('screen.watch', { nick: c.nickname }), onClick: () => a.watch('screen', c.client_id) });
-  if (c.camera_sharing && !self && c.channel_id === me?.channel_id) items.push({ label: t('camera.watch', { nick: c.nickname }), onClick: () => a.watch('camera', c.client_id) });
+  const hidden = !self && !!a.userAudio(c).hideVideo;
+  if (!hidden && c.screen_sharing && !self && c.channel_id === me?.channel_id) items.push({ label: t('screen.watch', { nick: c.nickname }), onClick: () => a.watch('screen', c.client_id) });
+  if (!hidden && c.camera_sharing && !self && c.channel_id === me?.channel_id) items.push({ label: t('camera.watch', { nick: c.nickname }), onClick: () => a.watch('camera', c.client_id) });
   if (self) return items;
   // Local playback (only affects what you hear).
   const ua = a.userAudio(c);
   items.push({ section: t('local.title') });
   items.push({ custom: a.volumeSlider(c) });
   items.push({ label: t('local.mute'), checked: !!ua.muted, onClick: () => a.setUserAudio(c, { muted: !ua.muted }) });
+  items.push({ label: t('local.hideVideo'), checked: !!ua.hideVideo, onClick: () => a.setUserAudio(c, { hideVideo: !ua.hideVideo }) });
   const act = canActOn(c);
   const mod = [];
   if (has('client.move') && act) mod.push({ label: t('admin.moveClientEllipsis'), onClick: () => a.open({ clientMove: c }) });

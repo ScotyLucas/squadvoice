@@ -1,0 +1,30 @@
+/* Tailwind (theme + utilities only, no preflight: the existing styles.css
+   keeps its own base styles). Colors map to the CSS variables of the theme. */
+@layer theme, base, utilities;
+
+/* Minimal reset for elements styled only with utilities: lower priority than
+   both the utilities and the (unlayered) classes of styles.css. */
+@layer base {
+  button { background: transparent; border: 0; padding: 0; margin: 0; cursor: pointer; }
+  button:disabled { cursor: default; }
+}
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg2: var(--bg-2);
+  --color-bg3: var(--bg-3);
+  --color-hover: var(--bg-hover);
+  --color-select: var(--bg-select);
+  --color-line: var(--border);
+  --color-fg: var(--text);
+  --color-dim: var(--text-dim);
+  --color-accent: var(--accent);
+  --color-accent-dim: var(--accent-dim);
+  --color-accent-ink: var(--accent-ink);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-info: var(--moderator);
+  --radius-ui: var(--radius);
+}

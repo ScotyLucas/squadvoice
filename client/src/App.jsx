@@ -4,16 +4,14 @@ import { I18nProvider, errorText, systemLanguage, useT } from './i18n/index.jsx'
 import { Session } from './lib/session.js';
 import { loadOrCreateIdentity } from './lib/identity.js';
 import { loadBookmarks, saveBookmarks, formatAddress } from './lib/bookmarks.js';
-import { loadJSON, saveJSON } from './lib/storage.js';
 import { probeFingerprint } from './lib/transport.js';
 import { isTauri } from './lib/platform.js';
-import { audioSettings } from './lib/audio.js';
+import { audioSettings, setOutputDevice, setOutputLevels } from './lib/audio/index.js';
 import { bindPushToTalk } from './lib/hotkey.js';
 import { ChannelTree } from './components/ChannelTree.jsx';
 import { ChatPanel } from './components/ChatPanel.jsx';
 import { VoiceControls } from './components/VoiceControls.jsx';
 import { ConnectDialog, TrustDialog } from './components/ConnectDialog.jsx';
-import { SettingsDialog } from './components/SettingsDialog.jsx';
 import { PromptDialog } from './components/Dialog.jsx';
 import { CameraPreview, ScreenShareView, ShareDialog } from './components/ScreenShare.jsx';
 import { ContextMenu } from './components/ContextMenu.jsx';
@@ -22,19 +20,30 @@ import { channelMenu, clientMenu, serverMenu } from './lib/menus.js';
 import { VolumeSlider } from './components/VolumeSlider.jsx';
 import { checkForUpdate } from './lib/updates.js';
 import { IconKey, IconPlug, IconWarning } from './components/icons.jsx';
+import { Info, ListTree, MessageSquare, Monitor, Music, Settings as SettingsIcon } from 'lucide-react';
+import { loadSettings, useSettings } from './store/settings.js';
+import { loadLayout, useLayout } from './store/layout.js';
+import { useApplyAppearance } from './lib/appearance.js';
+import { AppLayout } from './layout/AppLayout.jsx';
+import { ViewMenu } from './layout/ViewMenu.jsx';
+import { SettingsWindow } from './settings/SettingsWindow.jsx';
+import { InfoPanel, SoundboardPlaceholder } from './components/InfoPanel.jsx';
+import { IconButton, TooltipProvider } from './ui/index.jsx';
 
 const session = new Session();
+// Dev builds only: lets the e2e tests inspect the session (stripped from releases).
+if (import.meta.env.DEV) window.__sv = session;
 
 export default function App() {
-  const [settings, setSettings] = useState(null);
+  const loaded = useSettings((s) => s.loaded);
+  const settings = useSettings((s) => s.settings);
   const [identity, setIdentity] = useState(null);
   const [bootError, setBootError] = useState('');
 
   useEffect(() => {
     (async () => {
       try {
-        const [s, id] = await Promise.all([loadJSON('settings.json', {}), loadOrCreateIdentity()]);
-        setSettings(s);
+        const [, , id] = await Promise.all([loadSettings(), loadLayout(), loadOrCreateIdentity()]);
         setIdentity(id);
       } catch (e) {
         setBootError(String(e.message || e));
@@ -42,25 +51,24 @@ export default function App() {
     })();
   }, []);
 
-  const updateSettings = useCallback((patch) => {
-    setSettings((s) => {
-      const next = { ...s, ...patch };
-      saveJSON('settings.json', next).catch((e) => console.error(e));
-      return next;
-    });
-  }, []);
+  useApplyAppearance(settings.appearance);
 
-  const language = settings?.language || systemLanguage();
+  const language = settings.language || systemLanguage();
   if (bootError) return <div className="boot-error">{bootError}</div>;
-  if (!settings || !identity) return <div className="boot" />;
+  if (!loaded || !identity) return <div className="boot" />;
   return (
     <I18nProvider language={language}>
-      <Main settings={settings} updateSettings={updateSettings} identity={identity} setIdentity={setIdentity} />
+      <TooltipProvider>
+        <Main settings={settings} identity={identity} setIdentity={setIdentity} />
+      </TooltipProvider>
     </I18nProvider>
   );
 }
 
-function Main({ settings, updateSettings, identity, setIdentity }) {
+function Main({ settings, identity, setIdentity }) {
+  const updateSettings = useSettings((s) => s.update);
+  const setIn = useSettings((s) => s.setIn);
+  const hidden = useLayout((s) => s.layout.hidden);
   const t = useT();
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [bookmarks, setBookmarks] = useState([]);
@@ -93,8 +101,16 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
       .install((p) => setUpdate((u) => ({ ...u, progress: p })))
       .catch((e) => setUpdate((u) => ({ ...u, installing: false, error: String(e?.message || e) })));
   };
-  const audio = useMemo(() => audioSettings(settings), [settings]);
-  const updateAudio = useCallback((patch) => updateSettings({ audio: { ...audio, ...patch } }), [audio, updateSettings]);
+  // Audio settings for the voice engine, plus the Advanced network options.
+  const { maxBitrate = 0, jitterBufferMs = 0 } = settings.advanced;
+  const audio = useMemo(() => ({ ...audioSettings(settings), maxBitrate, jitterBufferMs }), [settings, maxBitrate, jitterBufferMs]);
+  // Output device and volumes apply app-wide (voices, tests, later soundboard).
+  useEffect(() => {
+    setOutputLevels(audio);
+  }, [audio]);
+  useEffect(() => {
+    setOutputDevice(audio.outputDeviceId);
+  }, [audio.outputDeviceId]);
   const onMicLevel = useCallback((fn) => session.onMicLevel(fn), []);
   const onKeyframe = useCallback((kind, id) => session.requestKeyframe(kind, id), []);
   useEffect(() => session.setVideoSettings(settings.video || {}), [settings.video]);
@@ -106,15 +122,20 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
   useEffect(() => session.setUserAudio(userAudio), [userAudio]);
   const setUserAudio = useCallback(
     (uid, patch, persist = true) => {
-      const cur = { volume: 1, muted: false, ...(userAudio[uid] || {}), ...patch };
+      const cur = { volume: 1, muted: false, hideVideo: false, ...(userAudio[uid] || {}), ...patch };
       const next = { ...userAudio };
-      if (cur.volume === 1 && !cur.muted) delete next[uid];
+      if (cur.volume === 1 && !cur.muted && !cur.hideVideo) delete next[uid];
       else next[uid] = cur;
       if (persist) updateSettings({ userAudio: next });
       else session.setUserAudio(next); // live while dragging the slider
     },
     [userAudio, updateSettings],
   );
+
+  const watchedUid = state.watch ? state.clients[state.watch.clientId]?.uid : null;
+  useEffect(() => {
+    if (watchedUid && userAudio[watchedUid]?.hideVideo) session.unwatch();
+  }, [watchedUid, userAudio]);
 
   // Tray menu follows the UI language.
   useEffect(() => {
@@ -124,7 +145,11 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
   useEffect(() => {
     loadBookmarks().then((b) => {
       setBookmarks(b);
-      if (state.status === 'idle') setDialog('connect');
+      if (state.status !== 'idle') return;
+      const c = settings.connection;
+      const auto = c.autoConnect && b.find((x) => x.id === c.autoConnectBookmark);
+      if (auto) startConnect(auto, false);
+      else setDialog('connect');
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -258,8 +283,8 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
     watch: (kind, id) => session.watch(kind, id).catch(fail),
     privilegeToken: () => setDialog('privilege'),
     userAudio: (c) => userAudio[c.uid] || {},
-    setUserAudio: (c, patch) => setUserAudio(c.uid, patch),
-    volumeSlider: (c) => <VolumeSlider initial={userAudio[c.uid]?.volume ?? 1} onChange={(v, persist) => setUserAudio(c.uid, { volume: v }, persist)} />,
+    setUserAudio: (c, patch) => setUserAudio(c.uid, { ...patch, nick: c.nickname }),
+    volumeSlider: (c) => <VolumeSlider initial={userAudio[c.uid]?.volume ?? 1} onChange={(v, persist) => setUserAudio(c.uid, { volume: v, nick: c.nickname }, persist)} />,
     assignServerGroup: (c, g) => session.assignServerGroup(c.uid, g).then(() => showToast(t('admin.groupSet', { nick: c.nickname, group: t('group.' + g) }), 'ok'), fail),
     assignChannelGroup: (c, g) => session.assignChannelGroup(c.uid, c.channel_id, g).then(() => showToast(t('admin.groupSet', { nick: c.nickname, group: t('cgroup.' + g) }), 'ok'), fail),
   };
@@ -304,11 +329,15 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
             <IconKey /> {t('menu.privilegeToken')}
           </button>
         )}
+        <ViewMenu />
         <span className="spacer" />
         <span className={`status-pill ${state.status}`}>
           {t('status.' + state.status)}
           {connected && state.bookmark && <span className="muted"> · {formatAddress(state.bookmark)}</span>}
         </span>
+        <IconButton label={t('menu.settings')} onClick={() => setDialog({ settings: 'appearance' })}>
+          <SettingsIcon size={16} />
+        </IconButton>
       </header>
 
       {update && (
@@ -333,8 +362,11 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
       )}
       {toast && <div key={toast.key} className={`toast toast-${toast.tone}`} onClick={() => setToast(null)}>{toast.text}</div>}
 
-      <main className="main">
-        <aside className="left">
+      <AppLayout
+        visible={(id) => !hidden[id] && (id !== 'screen' || (connected && !!state.watch)) && (id !== 'chat' || connected)}
+        panels={{
+          tree: { title: t('panel.tree'), icon: ListTree, minSize: '120px', render: () => (
+            <div className="left h-full overflow-auto">
           {connected ? (
             <ChannelTree
               state={state}
@@ -344,6 +376,7 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
               onWatch={(kind, id) => session.watch(kind, id).catch((e) => showToast(errorText(t, e)))}
               onContextMenu={openMenu}
               userAudio={userAudio}
+              showAvatars={settings.appearance.showAvatars}
             />
           ) : (
             <div className="empty-state">
@@ -357,18 +390,11 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
               )}
             </div>
           )}
-        </aside>
-        <section className="right">
-          {connected && state.watch ? (
-            <ScreenShareView
-              state={state}
-              watch={state.watch}
-              onClose={() => session.unwatch()}
-              onQuality={(q) => session.setWatchQuality(q).catch((e) => showToast(errorText(t, e)))}
-              onKeyframe={onKeyframe}
-            />
-          ) : connected && (
-            <ChatPanel
+            </div>
+          ) },
+          chat: { title: t('panel.chat'), icon: MessageSquare, minSize: '160px', render: () => (
+            <div className="right h-full">
+              <ChatPanel
               state={state}
               channelId={selected}
               canDelete={state.permissions.includes('chat.delete') || (self?.channel_group === 'channel_admin' && selected === myChannel)}
@@ -377,10 +403,23 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
               onDismiss={(id, msgId) => session.dismissChat(id, msgId)}
               onDelete={(msgId) => session.deleteChat(msgId).catch((e) => showToast(errorText(t, e)))}
             />
-          )}
-        </section>
-      </main>
-
+            </div>
+          ) },
+          screen: { title: t('panel.screen'), icon: Monitor, minSize: '160px', render: () => state.watch && (
+            <div className="right h-full">
+              <ScreenShareView
+              state={state}
+              watch={state.watch}
+              onClose={() => session.unwatch()}
+              onQuality={(q) => session.setWatchQuality(q).catch((e) => showToast(errorText(t, e)))}
+              onKeyframe={onKeyframe}
+            />
+            </div>
+          ) },
+          info: { title: t('panel.info'), icon: Info, render: () => <InfoPanel state={state} channelId={selected} /> },
+          soundboard: { title: t('panel.soundboard'), icon: Music, render: () => <SoundboardPlaceholder /> },
+          voice: { render: () => (
+            <div className="voice-panel h-full">
       <VoiceControls
         self={self}
         connected={connected}
@@ -399,7 +438,11 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
             : session.startCamera().catch((e) => showToast(t('camera.failed', { error: e.name === 'NotAllowedError' ? t('camera.denied') : e.message || e.name })))
         }
         onUpdate={onUpdateSelf}
-        onSettings={() => setDialog('settings')}
+        onSettings={() => setDialog({ settings: 'audioInput' })}
+      />
+            </div>
+          ) },
+        }}
       />
 
       {dialog === 'connect' && (
@@ -420,17 +463,14 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
           onTrust={() => doConnect(dialog.trust.bookmark, dialog.trust.fingerprint, true)}
         />
       )}
-      {dialog === 'settings' && (
-        <SettingsDialog
-          settings={settings}
-          audio={audio}
-          onAudio={updateAudio}
-          video={settings.video || {}}
-          onVideo={(patch) => updateSettings({ video: { ...(settings.video || {}), ...patch } })}
-          pttError={pttError}
+      {dialog?.settings && (
+        <SettingsWindow
+          initialSection={dialog.settings}
           identity={identity}
-          onSettings={updateSettings}
           onIdentity={setIdentity}
+          bookmarks={bookmarks}
+          onDeleteBookmark={deleteBookmark}
+          pttError={pttError}
           onClose={() => setDialog(null)}
         />
       )}
@@ -496,8 +536,8 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
       )}
       {dialog === 'share' && (
         <ShareDialog
-          preset={settings.screenPreset || 'detail'}
-          onPreset={(p) => updateSettings({ screenPreset: p })}
+          preset={settings.screenShare.preset || 'detail'}
+          onPreset={(p) => setIn('screenShare', { preset: p })}
           onClose={() => setDialog(null)}
           onStart={(preset) => {
             setDialog(null);

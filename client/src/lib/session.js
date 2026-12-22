@@ -2,7 +2,7 @@
 // (useSyncExternalStore). All server state changes come in as events.
 import { connectAndAuthenticate } from './signaling.js';
 import { CAMERA_CAPTURE, CAMERA_ENCODINGS, SCREEN_PRESETS, VoiceEngine, screenEncodings } from './voice.js';
-import { DEFAULT_AUDIO } from './audio.js';
+import { DEFAULT_AUDIO } from './audio/index.js';
 
 const initial = {
   status: 'idle', // idle | connecting | connected | disconnected

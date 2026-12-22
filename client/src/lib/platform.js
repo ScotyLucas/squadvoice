@@ -11,7 +11,7 @@ export function platformName() {
   return 'unknown';
 }
 
-export const CLIENT_VERSION = '0.2.0';
+export const CLIENT_VERSION = '0.3.0';
 
 /** Opens an http(s) link in the system browser. */
 export function openExternal(url) {

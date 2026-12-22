@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useT } from '../i18n/index.jsx';
 
 /**
- * 0–100 % slider for one speaker. Changes apply live while dragging
+ * 0–200 % slider for one speaker (above 100 % amplifies). Changes apply live while dragging
  * (onChange(v, false)) and are saved when released (onChange(v, true)).
  */
 export function VolumeSlider({ initial, onChange }) {
@@ -14,7 +14,7 @@ export function VolumeSlider({ initial, onChange }) {
       <input
         type="range"
         min="0"
-        max="1"
+        max="2"
         step="0.05"
         value={v}
         onChange={(e) => {

@@ -7,7 +7,7 @@ import { IconChannel, IconChevron, IconHeadphonesOff, IconHome, IconLock, IconMi
  * TeamSpeak-style tree: server → channels → clients.
  * Double-click a channel to join it.
  */
-export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatch, onContextMenu, userAudio = {} }) {
+export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatch, onContextMenu, userAudio = {}, showAvatars = true }) {
   const t = useT();
   const tree = useMemo(() => buildTree(state.channels), [state.channels]);
   const members = useMemo(() => clientsByChannel(state.clients), [state.clients]);
@@ -38,7 +38,7 @@ export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatc
         title={`${c.nickname} — ${t('group.' + c.server_group)}${c.away && c.away_message ? ' — ' + c.away_message : ''}`}
       >
         <span className={`talk-dot ${c.speaking ? 'on' : ''} ${!c.can_talk ? 'no-talk' : ''}`}>
-          <IconUser />
+          {showAvatars && <IconUser />}
         </span>
         <span className="row-name">{c.nickname}</span>
         {c.server_group !== 'guest' && <span className={`badge badge-${c.server_group}`}>{t('group.' + c.server_group)}</span>}
@@ -47,7 +47,7 @@ export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatc
         {local && !local.muted && local.volume != null && local.volume !== 1 && (
           <span className="muted small" title={t('local.volumeHint')}>{Math.round(local.volume * 100)}%</span>
         )}
-        {c.camera_sharing && (
+        {c.camera_sharing && !local?.hideVideo && (
           <button
             className={`screen-badge ${state.watch?.kind === 'camera' && state.watch.clientId === c.client_id ? 'active' : ''}`}
             title={self ? t('camera.youShare') : t('camera.watch', { nick: c.nickname })}
@@ -57,7 +57,7 @@ export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatc
             <IconCamera />
           </button>
         )}
-        {c.screen_sharing && (
+        {c.screen_sharing && !local?.hideVideo && (
           <button
             className={`screen-badge ${state.watch?.kind === 'screen' && state.watch.clientId === c.client_id ? 'active' : ''}`}
             title={self ? t('screen.youShare') : t('screen.watch', { nick: c.nickname })}

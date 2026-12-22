@@ -1,12 +1,15 @@
 // Voice: one RTCPeerConnection to the server's SFU (docs/protocol.md §7).
 //
-// - Sends the microphone (Opus). Transmission is gated by voice activation or
-//   push-to-talk by toggling track.enabled (a disabled track sends silence,
-//   which Opus DTX turns into almost no traffic) plus `voice.speaking`.
-// - Plays every forwarded stream `c<client_id>-audio` through its own <audio>
-//   element (supports output device selection via setSinkId).
+// - Sends the microphone through the audio pipeline (lib/audio/pipeline.js:
+//   RNNoise, gain, voice activation). Transmission is gated by voice
+//   activation, push-to-talk or continuous mode: the pipeline's gate plus
+//   track.enabled (a disabled track sends silence, almost no traffic) plus
+//   `voice.speaking`.
+// - Plays every forwarded stream `c<client_id>-audio` through Web Audio with
+//   its own gain (per-user volume 0-200 %) into the voices bus
+//   (lib/audio/engine.js), which goes to the chosen output device.
 // - Perfect negotiation: the client is the polite peer.
-import { LevelMonitor, captureMic } from './audio.js';
+import { MicPipeline, audioContext, output, setDeafened as setOutputDeafened } from './audio/index.js';
 
 // Screen share presets: "detail" keeps text sharp, "motion" favours frame rate.
 export const SCREEN_PRESETS = {
@@ -41,7 +44,7 @@ export class VoiceEngine {
    * @param {object[]} o.iceServers
    * @param {number} o.mediaPort    server UDP media port (0 = voice unavailable)
    * @param {string|null} o.serverIp IP the signaling connection reached
-   * @param {object} o.audio        audio settings (lib/audio.js)
+   * @param {object} o.audio        audio settings (lib/audio/devices.js)
    * @param {(s:object) => void} o.onState
    */
   constructor({ notify, iceServers, mediaPort, serverIp, audio, onState }) {
@@ -53,10 +56,10 @@ export class VoiceEngine {
     this.onState = onState;
 
     this.pc = null;
-    this.stream = null; // local microphone stream
-    this.micTrack = null;
+    this.mic = null; // MicPipeline
+    this.micTrack = null; // the pipeline's output track (sent)
+    this.micOk = false;
     this.sender = null;
-    this.monitor = new LevelMonitor((db) => this._onLevel(db));
     this.levelListeners = new Set();
     this.level = -100;
 
@@ -74,8 +77,8 @@ export class VoiceEngine {
     this.rev = 0;
     this.queue = Promise.resolve();
     this.extraCandidateAdded = false;
-    this.players = new Map(); // stream id -> { el, track }
-    // Per-speaker playback: (clientId) => { volume: 0..1, muted: bool }.
+    this.players = new Map(); // stream id -> { el, track, source, gain, receiver }
+    // Per-speaker playback: (clientId) => { volume: 0..2, muted: bool }.
     this.playerGain = () => ({ volume: 1, muted: false });
     this.videos = new Map(); // "kind:clientId" -> { stream, track } (received)
     this.videoListeners = new Set();
@@ -101,22 +104,26 @@ export class VoiceEngine {
     navigator.locks
       ?.request('squadvoice-voice', () => (this.closed ? null : new Promise((resolve) => (this.releaseLock = resolve))))
       .catch(() => {});
+    this.mic = new MicPipeline(this.audio, {
+      onLevel: (db) => this._onLevel(db),
+      onMicError: (err) => {
+        this.micOk = !err;
+        this._setState({ micError: err });
+        this._updateTx();
+      },
+    });
     try {
-      this.stream = await captureMic(this.audio);
-      this.micTrack = this.stream.getAudioTracks()[0] || null;
+      await this.mic.start();
+      this.micTrack = this.mic.track;
     } catch (e) {
-      console.warn('microphone unavailable', e);
+      console.warn('audio pipeline unavailable', e);
       this._setState({ micError: e.name || String(e) });
     }
     if (this.closed) {
-      this._stopStream();
+      this.mic.stop();
       return;
     }
-    if (this.micTrack) {
-      this.micTrack.enabled = false;
-      this.micTrack.onended = () => this._setState({ micError: 'NotReadableError' });
-      this.monitor.start(this.micTrack).catch((e) => console.warn('level monitor', e));
-    }
+    if (this.micTrack) this.micTrack.enabled = false;
 
     const pc = new RTCPeerConnection({
       iceServers: this.iceServers,
@@ -126,7 +133,7 @@ export class VoiceEngine {
     });
     this.pc = pc;
     if (this.micTrack) {
-      const tr = pc.addTransceiver(this.micTrack, { direction: 'sendrecv', streams: [this.stream] });
+      const tr = pc.addTransceiver(this.micTrack, { direction: 'sendrecv', streams: [this.mic.outStream] });
       this.sender = tr.sender;
     } else {
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -241,22 +248,37 @@ export class VoiceEngine {
     // still attached to this track under its previous owner.
     for (const [id, p] of this.players) if (p.track === ev.track && id !== stream.id) this._removePlayer(id);
     if (this.players.has(stream.id)) return;
+    // Chromium only feeds a remote WebRTC stream into Web Audio while it is
+    // also attached to a media element, so a muted one is kept alive.
     const el = new Audio();
-    el.autoplay = true;
+    el.muted = true;
     el.srcObject = stream;
-    if (this.audio.outputDeviceId && el.setSinkId) el.setSinkId(this.audio.outputDeviceId).catch(() => {});
-    const p = { el, track: ev.track, clientId: Number(/^c(\d+)-audio$/.exec(stream.id)[1]) };
-    this._applyPlayer(p);
     el.play().catch(() => {});
+    const c = audioContext();
+    const source = c.createMediaStreamSource(stream);
+    const gain = c.createGain();
+    source.connect(gain).connect(output().voices);
+    const p = { el, track: ev.track, source, gain, receiver: ev.receiver, clientId: Number(/^c(\d+)-audio$/.exec(stream.id)[1]) };
+    this._applyPlayer(p);
+    this._applyJitter(p);
     this.players.set(stream.id, p);
   }
 
-  /** Volume = output volume × the speaker's own volume; muted if deafened or muted locally. */
+  /** The speaker's own volume (0..2), 0 if muted locally. Master, voices and deafen are on the buses. */
   _applyPlayer(p) {
     const g = this.playerGain(p.clientId) || {};
-    const v = (this.audio.outputVolume ?? 1) * (g.volume ?? 1);
-    p.el.volume = Math.min(1, Math.max(0, v));
-    p.el.muted = this.deafened || !!g.muted;
+    const v = g.muted ? 0 : Math.min(2, Math.max(0, g.volume ?? 1));
+    p.gain.gain.setTargetAtTime(v, audioContext().currentTime, 0.02);
+  }
+
+  /** Receive jitter buffer target (Advanced settings; 0 = automatic). */
+  _applyJitter(p) {
+    if (!p.receiver || !('jitterBufferTarget' in p.receiver)) return;
+    try {
+      p.receiver.jitterBufferTarget = this.audio.jitterBufferMs > 0 ? this.audio.jitterBufferMs : null;
+    } catch (e) {
+      console.warn('jitterBufferTarget', e);
+    }
   }
 
   /** Re-applies per-speaker volumes (after a change in the local settings). */
@@ -269,6 +291,8 @@ export class VoiceEngine {
     if (!p) return;
     p.el.pause();
     p.el.srcObject = null;
+    p.source.disconnect();
+    p.gain.disconnect();
     this.players.delete(id);
   }
 
@@ -350,10 +374,12 @@ export class VoiceEngine {
   }
 
   _updateTx() {
-    const open = this.audio.mode === 'ptt' ? this.pttDown : this.vadOpen;
-    const want = !!this.micTrack && !this.muted && !this.deafened && this.canTalk && open && !this.closed;
+    const mode = this.audio.mode;
+    const open = mode === 'ptt' ? this.pttDown : mode === 'continuous' ? true : this.vadOpen;
+    const want = !!this.micTrack && this.micOk && !this.muted && !this.deafened && this.canTalk && open && !this.closed;
     if (want === this.transmitting) return;
     this.transmitting = want;
+    this.mic?.setOpen(want);
     if (this.micTrack) this.micTrack.enabled = want;
     this.notify('voice.speaking', { speaking: want });
     this._setState({ transmitting: want });
@@ -379,7 +405,7 @@ export class VoiceEngine {
 
   setDeafened(b) {
     this.deafened = b;
-    this.refreshPlayers();
+    setOutputDeafened(b);
     this._updateTx();
   }
 
@@ -394,12 +420,15 @@ export class VoiceEngine {
     this._applyBitrate();
   }
 
+  /** Channel bitrate, capped by Advanced > max Opus bitrate if set. */
   _applyBitrate() {
     if (!this.sender || !this.bitrate) return;
+    const cap = this.audio.maxBitrate > 0 ? this.audio.maxBitrate : Infinity;
+    const want = Math.min(this.bitrate, cap);
     const p = this.sender.getParameters();
     if (!p.encodings || !p.encodings.length) return; // not negotiated yet; retried later
-    if (p.encodings[0].maxBitrate === this.bitrate) return;
-    p.encodings[0].maxBitrate = this.bitrate;
+    if (p.encodings[0].maxBitrate === want) return;
+    p.encodings[0].maxBitrate = want;
     this.sender.setParameters(p).catch((e) => console.warn('setParameters', e));
   }
 
@@ -412,58 +441,25 @@ export class VoiceEngine {
       this.pttDown = false;
       this._updateTx();
     }
-    for (const p of this.players.values()) {
-      this._applyPlayer(p);
-      if (prev.outputDeviceId !== audio.outputDeviceId && p.el.setSinkId) p.el.setSinkId(audio.outputDeviceId || '').catch(() => {});
-    }
-    const recapture =
-      prev.inputDeviceId !== audio.inputDeviceId ||
-      prev.echoCancellation !== audio.echoCancellation ||
-      prev.noiseSuppression !== audio.noiseSuppression ||
-      prev.autoGainControl !== audio.autoGainControl;
-    if (recapture && this.pc && this.sender) await this._replaceMic();
-  }
-
-  async _replaceMic() {
-    let stream;
-    try {
-      stream = await captureMic(this.audio);
-    } catch (e) {
-      this._setState({ micError: e.name || String(e) });
-      return;
-    }
-    if (this.closed) {
-      stream.getTracks().forEach((t) => t.stop());
-      return;
-    }
-    const track = stream.getAudioTracks()[0];
-    track.enabled = this.transmitting;
-    await this.sender.replaceTrack(track);
-    this._stopStream();
-    this.stream = stream;
-    this.micTrack = track;
-    this.monitor.setTrack(track);
-    this._setState({ micError: null });
-  }
-
-  _stopStream() {
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
-    this.micTrack = null;
+    if (prev.maxBitrate !== audio.maxBitrate) this._applyBitrate();
+    if (prev.jitterBufferMs !== audio.jitterBufferMs) for (const p of this.players.values()) this._applyJitter(p);
+    await this.mic?.apply(audio);
   }
 
   stop() {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.pttTimer);
-    this.monitor.stop();
     for (const id of [...this.players.keys()]) this._removePlayer(id);
     this.videos.clear();
     this._emitVideos();
     this.videoListeners.clear();
     this.pc?.close();
     this.pc = null;
-    this._stopStream();
+    this.mic?.stop();
+    this.mic = null;
+    this.micTrack = null;
+    setOutputDeafened(false);
     this.levelListeners.clear();
     this.releaseLock?.();
   }

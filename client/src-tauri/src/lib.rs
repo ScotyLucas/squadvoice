@@ -13,6 +13,8 @@ pub fn run() {
         // Self-update from GitHub releases (signed; see tauri.conf.json).
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Settings and layout (squadvoice-settings.json in the app data dir).
+        .plugin(tauri_plugin_store::Builder::default().build())
         .manage(ws::WsState::default())
         .setup(|app| {
             tray::create(app.handle())?;

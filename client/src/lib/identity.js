@@ -76,6 +76,14 @@ async function saveIdentity(id) {
   });
 }
 
+/** Creates a brand-new identity (the old one is lost unless exported). */
+export async function regenerateIdentity() {
+  const id = fromSecret(ed25519.utils.randomSecretKey());
+  await saveIdentity(id);
+  loading = Promise.resolve(id);
+  return id;
+}
+
 export function exportIdentity(id) {
   return EXPORT_PREFIX + bytesToB64(id.secretKey);
 }

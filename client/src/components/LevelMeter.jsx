@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { levelToFraction } from '../lib/audio.js';
+import { levelToFraction } from '../lib/audio/index.js';
 
 /**
  * Horizontal input level meter. `subscribe(fn)` delivers dBFS values and
