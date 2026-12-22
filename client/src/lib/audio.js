@@ -18,10 +18,10 @@ export function audioSettings(settings) {
 
 /** Lists audio devices. Labels are empty until microphone permission was granted once. */
 export async function listDevices() {
-  if (!navigator.mediaDevices?.enumerateDevices) return { inputs: [], outputs: [] };
+  if (!navigator.mediaDevices?.enumerateDevices) return { inputs: [], outputs: [], cameras: [] };
   const all = await navigator.mediaDevices.enumerateDevices();
   const pick = (kind) => all.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
-  return { inputs: pick('audioinput'), outputs: pick('audiooutput') };
+  return { inputs: pick('audioinput'), outputs: pick('audiooutput'), cameras: pick('videoinput') };
 }
 
 /** True if this webview can route playback to a chosen output device. */

@@ -1,0 +1,83 @@
+name: Release builds
+
+# Publishing a GitHub release (tag vX.Y.Z) builds and attaches:
+#   - the Windows client installer, signed for the in-app updater, plus
+#     latest.json (the update feed the client checks)
+#   - the server binaries for Windows and Linux (amd64, arm64)
+# The Docker image is built by docker.yml.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  client:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: client
+          releaseId: ${{ github.event.release.id }}
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Test
+        working-directory: server
+        run: go test ./...
+
+      - name: Build
+        working-directory: server
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="${TAG#v}"
+          mkdir -p out
+          for t in linux/amd64 linux/arm64 windows/amd64; do
+            os="${t%/*}"; arch="${t#*/}"; ext=""; [ "$os" = windows ] && ext=.exe
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -tags timetzdata \
+              -ldflags "-s -w -X main.Version=$VERSION" \
+              -o "out/squadvoice-server-$VERSION-$os-$arch$ext" ./cmd/squadvoice-server
+          done
+          (cd out && sha256sum * > squadvoice-server-SHA256SUMS.txt)
+
+      - name: Upload
+        working-directory: server
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"

@@ -11,6 +11,8 @@ on:
     paths:
       - "server/**"
       - ".github/workflows/docker.yml"
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:

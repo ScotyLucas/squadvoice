@@ -20,6 +20,7 @@ const (
 	ClientBan                 = "client.ban"
 	ChatDelete                = "chat.delete"
 	ScreenShare               = "screen.share"
+	CameraShare               = "camera.share"
 	GroupAssign               = "group.assign"
 	GroupModify               = "group.modify"
 	PrivilegeCreate           = "privilege.create"
@@ -59,14 +60,14 @@ type ChannelGroup struct {
 var defaultServerGroups = []ServerGroup{
 	{ID: Admin, Name: "Admin", TalkPower: 100, rank: 3, permissions: []string{
 		ChannelCreate, ChannelModify, ChannelDelete, ChannelJoinIgnorePassword, ChannelJoinIgnoreLimit,
-		ClientMove, ClientKickChannel, ClientKickServer, ClientBan, ChatDelete, ScreenShare,
+		ClientMove, ClientKickChannel, ClientKickServer, ClientBan, ChatDelete, ScreenShare, CameraShare,
 		GroupAssign, GroupModify, PrivilegeCreate, ServerModify,
 	}},
 	{ID: Moderator, Name: "Moderator", TalkPower: 75, rank: 2, permissions: []string{
 		ChannelCreate, ChannelModify, ChannelJoinIgnorePassword, ChannelJoinIgnoreLimit,
-		ClientMove, ClientKickChannel, ClientKickServer, ClientBan, ChatDelete, ScreenShare,
+		ClientMove, ClientKickChannel, ClientKickServer, ClientBan, ChatDelete, ScreenShare, CameraShare,
 	}},
-	{ID: Guest, Name: "Guest", TalkPower: 10, rank: 1, permissions: []string{ScreenShare}},
+	{ID: Guest, Name: "Guest", TalkPower: 10, rank: 1, permissions: []string{ScreenShare, CameraShare}},
 }
 
 var channelGroups = map[string]ChannelGroup{

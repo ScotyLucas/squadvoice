@@ -291,3 +291,18 @@ select.narrow { width: auto; flex: none; }
 .mono { font-family: var(--mono); }
 .nowrap { white-space: nowrap; }
 .tp-input { width: 90px !important; }
+
+/* ---- per-speaker volume ---- */
+.menu-custom { padding: 4px 10px 6px 26px; }
+.volume-slider { display: flex; align-items: center; gap: 8px; }
+.volume-slider input { flex: 1; padding: 0; }
+.volume-slider span { width: 38px; text-align: right; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+
+/* ---- camera ---- */
+.camera-preview { position: fixed; right: 14px; bottom: 64px; width: 200px; aspect-ratio: 16 / 9; z-index: 15; border-radius: 8px; overflow: hidden; background: #000; border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+.camera-preview video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: block; }
+.camera-preview .icon-btn { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; background: rgba(0,0,0,.55); color: #fff; }
+
+/* ---- updates ---- */
+.update-banner { display: flex; align-items: center; gap: 10px; padding: 6px 12px; background: #173a2b; color: #c9f5df; font-size: 13px; border-bottom: 1px solid #245a42; }
+.update-banner span { flex: 1; }

@@ -58,14 +58,15 @@ type layer struct {
 // screenSource is the screen published by one client.
 type screenSource struct {
 	p       *peer
+	kind    string            // KindScreen | KindCamera
 	sendPLI func(ssrc uint32) // replaceable in tests
 	mu      sync.RWMutex
 	layers  map[string]*layer
 	fwds    map[*forwarder]struct{}
 }
 
-func newScreenSource(p *peer) *screenSource {
-	src := &screenSource{p: p, layers: map[string]*layer{}, fwds: map[*forwarder]struct{}{}}
+func newScreenSource(p *peer, kind string) *screenSource {
+	src := &screenSource{p: p, kind: kind, layers: map[string]*layer{}, fwds: map[*forwarder]struct{}{}}
 	src.sendPLI = func(ssrc uint32) {
 		p.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 	}
@@ -165,7 +166,7 @@ type forwarder struct {
 func newForwarder(src *screenSource, sub int, quality string) (*forwarder, error) {
 	track, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
-		"screen", StreamID(src.p.id, "screen"))
+		src.kind, StreamID(src.p.id, src.kind))
 	if err != nil {
 		return nil, err
 	}

@@ -14,7 +14,15 @@ export const SCREEN_PRESETS = {
   motion: { fps: 30, maxWidth: 1920, maxHeight: 1080, hint: 'motion', bitrates: { h: 4_000_000, m: 1_200_000, l: 400_000 } },
 };
 
-function screenEncodings(preset) {
+// Camera: 720p simulcast. Viewers pick a layer like for screen shares.
+export const CAMERA_CAPTURE = { width: 1280, height: 720, fps: 30 };
+export const CAMERA_ENCODINGS = [
+  { rid: 'l', scaleResolutionDownBy: 4, maxBitrate: 150_000, maxFramerate: 30 },
+  { rid: 'm', scaleResolutionDownBy: 2, maxBitrate: 500_000, maxFramerate: 30 },
+  { rid: 'h', scaleResolutionDownBy: 1, maxBitrate: 1_500_000, maxFramerate: 30 },
+];
+
+export function screenEncodings(preset) {
   const p = SCREEN_PRESETS[preset] || SCREEN_PRESETS.detail;
   return [
     { rid: 'l', scaleResolutionDownBy: 4, maxBitrate: p.bitrates.l, maxFramerate: p.fps },
@@ -67,9 +75,12 @@ export class VoiceEngine {
     this.queue = Promise.resolve();
     this.extraCandidateAdded = false;
     this.players = new Map(); // stream id -> { el, track }
-    this.screens = new Map(); // sharer client id -> { stream, track }
-    this.screenListeners = new Set();
-    this.screenSender = null; // our screen transceiver's sender (kept for reuse)
+    // Per-speaker playback: (clientId) => { volume: 0..1, muted: bool }.
+    this.playerGain = () => ({ volume: 1, muted: false });
+    this.videos = new Map(); // "kind:clientId" -> { stream, track } (received)
+    this.videoListeners = new Set();
+    this.videoSenders = {}; // kind -> our sendonly transceiver's sender (kept for reuse)
+    this.videoContainers = {}; // kind -> MediaStream whose id is announced as stream_id
     this.closed = false;
 
     this.state = { status: 'starting', micError: null, transmitting: false };
@@ -184,13 +195,14 @@ export class VoiceEngine {
         const keep = new Set((d.tracks || []).map((x) => x.stream_id));
         for (const id of [...this.players.keys()]) if (!keep.has(id)) this._removePlayer(id);
         let changed = false;
-        for (const id of [...this.screens.keys()]) {
-          if (!keep.has(`c${id}-screen`)) {
-            this.screens.delete(id);
+        for (const key of [...this.videos.keys()]) {
+          const [kind, id] = key.split(':');
+          if (!keep.has(`c${id}-${kind}`)) {
+            this.videos.delete(key);
             changed = true;
           }
         }
-        if (changed) this._emitScreens();
+        if (changed) this._emitVideos();
         break;
       }
       default:
@@ -216,12 +228,12 @@ export class VoiceEngine {
 
   _onTrack(ev) {
     const stream = ev.streams[0];
-    const screen = stream && ev.track.kind === 'video' && /^c(\d+)-screen$/.exec(stream.id);
-    if (screen) {
-      // A reused transceiver may now carry another sharer's screen.
-      for (const [id, s] of this.screens) if (s.track === ev.track) this.screens.delete(id);
-      this.screens.set(Number(screen[1]), { stream, track: ev.track });
-      this._emitScreens();
+    const video = stream && ev.track.kind === 'video' && /^c(\d+)-(screen|camera)$/.exec(stream.id);
+    if (video) {
+      // A reused transceiver may now carry another publisher's video.
+      for (const [key, v] of this.videos) if (v.track === ev.track) this.videos.delete(key);
+      this.videos.set(`${video[2]}:${video[1]}`, { stream, track: ev.track });
+      this._emitVideos();
       return;
     }
     if (!stream || ev.track.kind !== 'audio' || !/^c\d+-audio$/.test(stream.id)) return;
@@ -232,11 +244,24 @@ export class VoiceEngine {
     const el = new Audio();
     el.autoplay = true;
     el.srcObject = stream;
-    el.muted = this.deafened;
-    el.volume = this.audio.outputVolume ?? 1;
     if (this.audio.outputDeviceId && el.setSinkId) el.setSinkId(this.audio.outputDeviceId).catch(() => {});
+    const p = { el, track: ev.track, clientId: Number(/^c(\d+)-audio$/.exec(stream.id)[1]) };
+    this._applyPlayer(p);
     el.play().catch(() => {});
-    this.players.set(stream.id, { el, track: ev.track });
+    this.players.set(stream.id, p);
+  }
+
+  /** Volume = output volume × the speaker's own volume; muted if deafened or muted locally. */
+  _applyPlayer(p) {
+    const g = this.playerGain(p.clientId) || {};
+    const v = (this.audio.outputVolume ?? 1) * (g.volume ?? 1);
+    p.el.volume = Math.min(1, Math.max(0, v));
+    p.el.muted = this.deafened || !!g.muted;
+  }
+
+  /** Re-applies per-speaker volumes (after a change in the local settings). */
+  refreshPlayers() {
+    for (const p of this.players.values()) this._applyPlayer(p);
   }
 
   _removePlayer(id) {
@@ -247,47 +272,56 @@ export class VoiceEngine {
     this.players.delete(id);
   }
 
-  // ---- screen sharing ----
+  // ---- video (screen sharing, camera) ----
 
-  _emitScreens() {
-    for (const fn of this.screenListeners) fn(this.screens);
+  _emitVideos() {
+    for (const fn of this.videoListeners) fn(this.videos);
   }
 
-  /** Subscribes to the received screen streams (Map client id -> { stream }). */
-  onScreens(fn) {
-    this.screenListeners.add(fn);
-    fn(this.screens);
-    return () => this.screenListeners.delete(fn);
+  /** Subscribes to the received videos (Map "kind:clientId" -> { stream }). */
+  onVideos(fn) {
+    this.videoListeners.add(fn);
+    fn(this.videos);
+    return () => this.videoListeners.delete(fn);
   }
 
   /**
-   * Sends a captured screen. The first share adds a sendonly video
-   * transceiver with simulcast layers (rids l/m/h); later shares reuse it via
-   * replaceTrack, so no renegotiation is needed.
+   * The msid stream id our video of this kind is sent with. It is announced
+   * in screen.start / camera.start so the server can tell the kinds apart.
    */
-  async startScreen(stream, preset) {
+  videoStreamId(kind) {
+    if (!this.videoContainers[kind]) this.videoContainers[kind] = new MediaStream();
+    return this.videoContainers[kind].id;
+  }
+
+  /**
+   * Sends a video track. The first time adds a sendonly transceiver with
+   * simulcast layers (rids l/m/h); later starts reuse it via replaceTrack, so
+   * no renegotiation is needed.
+   */
+  async startVideo(kind, track, encodings) {
     if (!this.pc) throw new Error('voice is not connected');
-    const track = stream.getVideoTracks()[0];
-    track.contentHint = (SCREEN_PRESETS[preset] || SCREEN_PRESETS.detail).hint;
-    if (!this.screenSender) {
-      const tr = this.pc.addTransceiver(track, { direction: 'sendonly', streams: [stream], sendEncodings: screenEncodings(preset) });
-      this.screenSender = tr.sender;
+    const sender = this.videoSenders[kind];
+    if (!sender) {
+      this.videoStreamId(kind);
+      const tr = this.pc.addTransceiver(track, { direction: 'sendonly', streams: [this.videoContainers[kind]], sendEncodings: encodings });
+      this.videoSenders[kind] = tr.sender;
       return;
     }
-    await this.screenSender.replaceTrack(track);
-    const p = this.screenSender.getParameters();
-    const enc = screenEncodings(preset);
+    await sender.replaceTrack(track);
+    const p = sender.getParameters();
     (p.encodings || []).forEach((e) => {
-      const want = enc.find((x) => x.rid === e.rid) || enc[2];
+      const want = encodings.find((x) => x.rid === e.rid) || encodings[encodings.length - 1];
       e.maxBitrate = want.maxBitrate;
       e.maxFramerate = want.maxFramerate;
       e.active = true;
     });
-    await this.screenSender.setParameters(p).catch((e) => console.warn('screen setParameters', e));
+    await sender.setParameters(p).catch((e) => console.warn(kind + ' setParameters', e));
   }
 
-  async stopScreen() {
-    if (this.screenSender && !this.closed) await this.screenSender.replaceTrack(null).catch(() => {});
+  async stopVideo(kind) {
+    const sender = this.videoSenders[kind];
+    if (sender && !this.closed) await sender.replaceTrack(null).catch(() => {});
   }
 
   // ---- transmission ----
@@ -345,7 +379,7 @@ export class VoiceEngine {
 
   setDeafened(b) {
     this.deafened = b;
-    for (const p of this.players.values()) p.el.muted = b;
+    this.refreshPlayers();
     this._updateTx();
   }
 
@@ -379,7 +413,7 @@ export class VoiceEngine {
       this._updateTx();
     }
     for (const p of this.players.values()) {
-      p.el.volume = audio.outputVolume ?? 1;
+      this._applyPlayer(p);
       if (prev.outputDeviceId !== audio.outputDeviceId && p.el.setSinkId) p.el.setSinkId(audio.outputDeviceId || '').catch(() => {});
     }
     const recapture =
@@ -424,9 +458,9 @@ export class VoiceEngine {
     clearTimeout(this.pttTimer);
     this.monitor.stop();
     for (const id of [...this.players.keys()]) this._removePlayer(id);
-    this.screens.clear();
-    this._emitScreens();
-    this.screenListeners.clear();
+    this.videos.clear();
+    this._emitVideos();
+    this.videoListeners.clear();
     this.pc?.close();
     this.pc = null;
     this._stopStream();

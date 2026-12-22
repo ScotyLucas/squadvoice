@@ -16,6 +16,7 @@ import (
 	"squadvoice/server/internal/channels"
 	"squadvoice/server/internal/config"
 	"squadvoice/server/internal/permissions"
+	"squadvoice/server/internal/sfu"
 	"squadvoice/server/internal/store"
 )
 
@@ -151,7 +152,7 @@ func (h *Hub) removeLocked(s *session) {
 		return
 	}
 	s.state = stateClosed
-	h.stopScreenLocked(s)
+	h.stopAllVideoLocked(s)
 	delete(h.sessions, s.id)
 	h.d.Presence.Remove(s.id)
 	if h.d.SFU != nil {
@@ -215,8 +216,10 @@ func (h *Hub) clientInfoLocked(s *session) clientInfo {
 		Speaking:      s.speaking,
 		Away:          s.away,
 		AwayMessage:   s.awayMessage,
-		ScreenSharing: s.screen != nil,
-		Screen:        s.screen,
+		ScreenSharing: s.video[sfu.KindScreen] != nil,
+		Screen:        s.video[sfu.KindScreen],
+		CameraSharing: s.video[sfu.KindCamera] != nil,
+		Camera:        s.video[sfu.KindCamera],
 	}
 }
 
@@ -242,23 +245,17 @@ var preAuthHandlers = map[string]handler{
 }
 
 var handlers = map[string]handler{
-	"channel.join":       (*Hub).handleChannelJoin,
-	"client.update":      (*Hub).handleClientUpdate,
-	"privilege.redeem":   (*Hub).handlePrivilegeRedeem,
-	"voice.speaking":     (*Hub).handleVoiceSpeaking,
-	"chat.send":          (*Hub).handleChatSend,
-	"chat.history":       (*Hub).handleChatHistory,
-	"chat.delete":        (*Hub).handleChatDelete,
-	"screen.start":       (*Hub).handleScreenStart,
-	"screen.stop":        (*Hub).handleScreenStop,
-	"screen.subscribe":   (*Hub).handleScreenSubscribe,
-	"screen.unsubscribe": (*Hub).handleScreenUnsubscribe,
-	"screen.quality":     (*Hub).handleScreenQuality,
-	"screen.keyframe":    (*Hub).handleScreenKeyframe,
+	"channel.join":     (*Hub).handleChannelJoin,
+	"client.update":    (*Hub).handleClientUpdate,
+	"privilege.redeem": (*Hub).handlePrivilegeRedeem,
+	"voice.speaking":   (*Hub).handleVoiceSpeaking,
+	"chat.send":        (*Hub).handleChatSend,
+	"chat.history":     (*Hub).handleChatHistory,
+	"chat.delete":      (*Hub).handleChatDelete,
 }
 
 // Messages that never change routing state (no media resync afterwards).
-var noMediaSync = map[string]bool{"voice.speaking": true, "chat.send": true, "chat.history": true, "chat.delete": true, "screen.keyframe": true}
+var noMediaSync = map[string]bool{"voice.speaking": true, "chat.send": true, "chat.history": true, "chat.delete": true}
 
 func (h *Hub) dispatch(s *session, env envelope) {
 	if env.T == "ping" {

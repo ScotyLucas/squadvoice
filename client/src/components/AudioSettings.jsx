@@ -8,9 +8,9 @@ import { LevelMeter } from './LevelMeter.jsx';
  * Audio tab: devices, input processing, voice activation threshold (with a
  * live level meter from a private test capture) and the push-to-talk key.
  */
-export function AudioSettings({ audio, onAudio, pttError }) {
+export function AudioSettings({ audio, onAudio, video = {}, onVideo, pttError }) {
   const t = useT();
-  const [devices, setDevices] = useState({ inputs: [], outputs: [] });
+  const [devices, setDevices] = useState({ inputs: [], outputs: [], cameras: [] });
   const [micError, setMicError] = useState('');
   const [listening, setListening] = useState(false);
   const listeners = useRef(new Set());
@@ -124,6 +124,16 @@ export function AudioSettings({ audio, onAudio, pttError }) {
           {pttError ? <small className="form-error">{t('audio.pttRegisterError', { error: pttError })}</small> : <small>{t('audio.pttHint')}</small>}
           <LevelMeter subscribe={subscribe} />
         </div>
+      )}
+
+      {onVideo && (
+        <label className="field">
+          <span>{t('camera.device')}</span>
+          <select value={video.cameraDeviceId || ''} onChange={(e) => onVideo({ cameraDeviceId: e.target.value })}>
+            <option value="">{t('audio.systemDefault')}</option>
+            {devices.cameras.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `${t('camera.device')} ${i + 1}`}</option>)}
+          </select>
+        </label>
       )}
 
       <div className="section-label">{t('audio.processing')}</div>

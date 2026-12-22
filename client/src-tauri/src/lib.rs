@@ -10,6 +10,9 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Links in chat open in the system browser.
         .plugin(tauri_plugin_opener::init())
+        // Self-update from GitHub releases (signed; see tauri.conf.json).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(ws::WsState::default())
         .setup(|app| {
             tray::create(app.handle())?;

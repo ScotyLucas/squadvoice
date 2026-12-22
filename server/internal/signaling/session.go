@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"squadvoice/server/internal/auth"
+	"squadvoice/server/internal/sfu"
 )
 
 const (
@@ -63,9 +64,9 @@ type session struct {
 	speaking     bool
 	away         bool
 	awayMessage  string
-	unlocked     map[int64]bool // channels this session may read (joined with password)
-	screen       *screenInfo    // own active screen share
-	screenSubs   map[int]string // screen shares watched: sharer client id -> quality
+	unlocked     map[int64]bool          // channels this session may read (joined with password)
+	video        map[string]*videoInfo   // own active videos by kind (screen, camera)
+	watching     map[sfu.VideoKey]string // videos watched -> quality
 	leaveReason  string
 	leaveBy      int
 	leaveMessage string
@@ -109,7 +110,8 @@ func newSession(h *Hub, conn *websocket.Conn, ip string) *session {
 		send:        make(chan []byte, sendQueueSize),
 		done:        make(chan struct{}),
 		unlocked:    map[int64]bool{},
-		screenSubs:  map[int]string{},
+		video:       map[string]*videoInfo{},
+		watching:    map[sfu.VideoKey]string{},
 		tokens:      rateBurst,
 		lastRefill:  time.Now(),
 		speakBucket: newBucket(20, 20),
@@ -263,7 +265,7 @@ func (s *session) readLoop() (timedOut bool) {
 			}
 			continue
 		}
-		if env.ID == 0 && (strings.HasPrefix(env.T, "rtc.") || env.T == "screen.keyframe") {
+		if env.ID == 0 && (strings.HasPrefix(env.T, "rtc.") || strings.HasSuffix(env.T, ".keyframe")) {
 			if s.rtcBucket.take() {
 				s.hub.dispatch(s, env)
 			}

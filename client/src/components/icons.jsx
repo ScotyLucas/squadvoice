@@ -43,6 +43,12 @@ export const IconKey = (p) => (
 export const IconWarning = (p) => (
   <svg {...base} {...p}><path d="M8 2 1.5 13.5h13L8 2ZM8 6.5v3M8 11.5h.01" /></svg>
 );
+export const IconVolumeOff = (p) => (
+  <svg {...base} {...p}><path d="M2.5 6v4h2.5L8.5 13V3L5 6H2.5ZM11 6l3 4M14 6l-3 4" /></svg>
+);
+export const IconCamera = (p) => (
+  <svg {...base} {...p}><rect x="1.75" y="4" width="9" height="8" rx="1.5" /><path d="m10.75 7 3.5-2v6l-3.5-2" /></svg>
+);
 export const IconScreen = (p) => (
   <svg {...base} {...p}><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1" /><path d="M5.5 13.5h5M8 11v2.5" /></svg>
 );

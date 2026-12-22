@@ -49,6 +49,8 @@ Commands:
                         (Windows: netsh; Linux: ufw or firewalld)
   remove-firewall-rule  remove the Windows Firewall rules again
   new-admin-token       create a new one-time admin token (e.g. if nobody is admin anymore)
+  relay                 run as a relay on a public host, for a home server behind
+                        CGNAT / double NAT (see docs/hosting.md)
   version               print the version
 
 Options:
@@ -69,7 +71,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, usage, Version)
 		fs.PrintDefaults()
 	}
+	relayPort := fs.Int("relay-port", 9988, "relay: public port for clients (TCP and UDP)")
+	controlPort := fs.Int("control-port", 9989, "relay: port the home server connects to (TCP)")
 	fs.Parse(args)
+	if cmd == "" && fs.NArg() > 0 {
+		cmd = fs.Arg(0) // flags before the command (Docker entrypoint)
+	}
 
 	if *configPath == "" {
 		p, err := config.DefaultPath()
@@ -100,6 +107,8 @@ func main() {
 		err = addFirewallRules(*configPath)
 	case "remove-firewall-rule":
 		err = removeFirewallRules()
+	case "relay":
+		err = runRelay(*configPath, *relayPort, *controlPort)
 	case "new-admin-token":
 		err = newAdminToken(*configPath)
 	default:
@@ -271,6 +280,10 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger, console io
 			log.Info("UPnP: port mappings removed")
 		}
 	}()
+
+	if cfg.Relay.Address != "" {
+		startRelayTunnel(ctx, cfg, media, srv, log)
+	}
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()

@@ -23,6 +23,7 @@ type Config struct {
 	Network NetworkConfig `toml:"network"`
 	TLS     TLSConfig     `toml:"tls"`
 	Log     LogConfig     `toml:"log"`
+	Relay   RelayConfig   `toml:"relay"`
 
 	// path is the file this config was loaded from; DataDir defaults to its directory.
 	path string `toml:"-"`
@@ -55,6 +56,15 @@ type NetworkConfig struct {
 	PublicIP string `toml:"public_ip"`
 	// UPnP enables automatic router port mapping attempts.
 	UPnP bool `toml:"upnp"`
+}
+
+// RelayConfig makes the server reachable through a SquadVoice relay on a
+// public host (for servers behind CGNAT / double NAT). Empty address = off.
+type RelayConfig struct {
+	// Address is the relay's control address, "host:port" (port 9989 by default).
+	Address string `toml:"address"`
+	// Key is the relay key printed by "squadvoice-server relay".
+	Key string `toml:"key"`
 }
 
 type TLSConfig struct {

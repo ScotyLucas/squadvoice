@@ -1,10 +1,10 @@
 import { useT } from '../i18n/index.jsx';
 import { formatShortcut } from '../lib/hotkey.js';
 import { LevelMeter } from './LevelMeter.jsx';
-import { IconHeadphones, IconHeadphonesOff, IconMic, IconMicOff, IconMoon, IconScreen, IconSettings, IconWarning } from './icons.jsx';
+import { IconHeadphones, IconHeadphonesOff, IconMic, IconMicOff, IconMoon, IconScreen, IconSettings, IconWarning, IconCamera } from './icons.jsx';
 
 /** Bottom bar: own identity, voice status, mute / deafen / away. */
-export function VoiceControls({ self, connected, voice, audio, pttError, screen, canShare, onShare, onMicLevel, onUpdate, onSettings }) {
+export function VoiceControls({ self, connected, voice, audio, pttError, screen, canShare, onShare, camera, canCamera, onCamera, onMicLevel, onUpdate, onSettings }) {
   const t = useT();
   const muted = !!self?.muted;
   const deafened = !!self?.deafened;
@@ -42,6 +42,16 @@ export function VoiceControls({ self, connected, voice, audio, pttError, screen,
       </div>
       <span className="spacer" />
       {screen.sharing && <span className="sharing-pill">{t('screen.youShare')}</span>}
+      {canCamera && (
+        <button
+          className={`icon-btn ${camera.sharing ? 'sharing' : ''}`}
+          disabled={!connected || voice.status !== 'connected' || camera.starting}
+          title={camera.sharing ? t('camera.stop') : t('camera.start')}
+          onClick={onCamera}
+        >
+          <IconCamera />
+        </button>
+      )}
       {canShare && (
         <button
           className={`icon-btn ${screen.sharing ? 'sharing' : ''}`}

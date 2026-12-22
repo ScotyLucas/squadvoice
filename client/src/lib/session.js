@@ -1,7 +1,7 @@
 // Connection state for one server, kept as an immutable snapshot for React
 // (useSyncExternalStore). All server state changes come in as events.
 import { connectAndAuthenticate } from './signaling.js';
-import { SCREEN_PRESETS, VoiceEngine } from './voice.js';
+import { CAMERA_CAPTURE, CAMERA_ENCODINGS, SCREEN_PRESETS, VoiceEngine, screenEncodings } from './voice.js';
 import { DEFAULT_AUDIO } from './audio.js';
 
 const initial = {
@@ -24,9 +24,12 @@ const initial = {
   // unsent messages have a string id ("p…"), pending: true, or failed: {code}.
   chat: {},
   unread: {}, // channel id -> number of unread messages
-  // Screen sharing: own share and the share being watched.
-  screen: { sharing: false, starting: false, watching: 0, quality: 'auto' },
-  screenStreams: {}, // sharer client id -> MediaStream (received)
+  // Own videos.
+  screen: { sharing: false, starting: false },
+  camera: { sharing: false, starting: false, stream: null },
+  // The video being watched: { kind: 'screen'|'camera', clientId, quality } or null.
+  watch: null,
+  videoStreams: {}, // "kind:clientId" -> MediaStream (received)
 };
 
 const HISTORY_PAGE = 50;
@@ -52,7 +55,11 @@ export class Session {
     this.voice = null;
     this.audio = DEFAULT_AUDIO;
     this.viewing = 0; // channel whose chat is on screen
+    this.userAudio = {}; // uid -> { volume, muted }: local per-speaker playback
     this.localScreen = null; // own captured screen stream
+    this.localCamera = null; // own camera stream
+    this.videoSettings = {}; // { cameraDeviceId }
+    this.lastQuality = 'auto';
     this.noticeHandler = null; // (kind, data) => void, for toasts
     this.generation = 0;
     this.subscribe = this.subscribe.bind(this);
@@ -106,18 +113,20 @@ export class Session {
   disconnect() {
     this.generation++;
     this._stopLocalScreen();
+    this._stopLocalCamera();
     this._stopVoice();
     const c = this.client;
     this.client = null;
     c?.close();
-    if (this.state.status !== 'idle') this._set({ status: 'idle', clients: {}, channels: {}, voice: initial.voice, chat: {}, unread: {}, screen: initial.screen, screenStreams: {} });
+    if (this.state.status !== 'idle') this._set({ status: 'idle', clients: {}, channels: {}, voice: initial.voice, chat: {}, unread: {}, screen: initial.screen, camera: initial.camera, watch: null, videoStreams: {} });
   }
 
   _onClosed(client, code, reason) {
     if (client !== this.client) return;
     this._stopLocalScreen();
+    this._stopLocalCamera();
     this._stopVoice();
-    this._set({ screen: initial.screen, screenStreams: {}, voice: initial.voice });
+    this._set({ screen: initial.screen, camera: initial.camera, watch: null, videoStreams: {}, voice: initial.voice });
     this.client = null;
     this._set({
       status: 'disconnected',
@@ -159,9 +168,10 @@ export class Session {
       },
     });
     this.voice = voice;
+    voice.playerGain = (clientId) => this.userAudio[this.state.clients[clientId]?.uid] || {};
     this._set({ voice: voice.state });
-    voice.onScreens((m) => {
-      if (this.voice === voice) this._set({ screenStreams: Object.fromEntries([...m].map(([id, s]) => [id, s.stream])) });
+    voice.onVideos((m) => {
+      if (this.voice === voice) this._set({ videoStreams: Object.fromEntries([...m].map(([key, v]) => [key, v.stream])) });
     });
     this._syncVoice();
     voice.start().catch((e) => {
@@ -190,6 +200,12 @@ export class Session {
   setAudioSettings(audio) {
     this.audio = audio;
     this.voice?.applySettings(audio);
+  }
+
+  /** Local per-speaker volume / mute, keyed by uid (persisted by the app). */
+  setUserAudio(map) {
+    this.userAudio = map || {};
+    this.voice?.refreshPlayers();
   }
 
   /** Push-to-talk key pressed / released. */
@@ -264,19 +280,29 @@ export class Session {
       case 'client.moved':
         this._patchClient(d.client_id, { channel_id: d.to_channel_id, speaking: false });
         // The server ends subscriptions when we change channel (§7.4).
-        if (d.client_id === this.state.selfId && this.state.screen.watching) this._setScreen({ watching: 0 });
+        if (d.client_id === this.state.selfId && this.state.watch) this._set({ watch: null });
         break;
       case 'screen.started':
+      case 'camera.started': {
+        const kind = t.split('.')[0];
         this._patchClient(d.client_id, {
-          screen_sharing: true,
-          screen: { simulcast: d.simulcast, width: d.width, height: d.height, fps: d.fps },
+          [kind + '_sharing']: true,
+          [kind]: { simulcast: d.simulcast, width: d.width, height: d.height, fps: d.fps },
         });
         break;
+      }
       case 'screen.stopped':
-        this._patchClient(d.client_id, { screen_sharing: false, screen: null });
-        if (this.state.screen.watching === d.client_id) this._setScreen({ watching: 0 });
-        if (d.client_id === this.state.selfId) this._stopLocalScreen();
+      case 'camera.stopped': {
+        const kind = t.split('.')[0];
+        this._patchClient(d.client_id, { [kind + '_sharing']: false, [kind]: null });
+        const w = this.state.watch;
+        if (w && w.kind === kind && w.clientId === d.client_id) this._set({ watch: null });
+        if (d.client_id === this.state.selfId) {
+          if (kind === 'screen') this._stopLocalScreen();
+          else this._stopLocalCamera();
+        }
         break;
+      }
       case 'client.updated': {
         const { client_id, ...rest } = d;
         this._patchClient(client_id, rest);
@@ -450,6 +476,7 @@ export class Session {
     }
     const track = stream.getVideoTracks()[0];
     const s = track.getSettings();
+    track.contentHint = p.hint;
     let announced = false;
     try {
       await this._req('screen.start', {
@@ -457,9 +484,10 @@ export class Session {
         width: Math.min(7680, s.width || p.maxWidth),
         height: Math.min(4320, s.height || p.maxHeight),
         fps: Math.max(1, Math.min(60, Math.round(s.frameRate || p.fps))),
+        stream_id: this.voice.videoStreamId('screen'),
       });
       announced = true;
-      await this.voice.startScreen(stream, preset);
+      await this.voice.startVideo('screen', track, screenEncodings(preset));
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
       this._setScreen({ starting: false });
@@ -484,35 +512,115 @@ export class Session {
     if (!s) return;
     this.localScreen = null;
     s.getTracks().forEach((t) => t.stop());
-    this.voice?.stopScreen();
+    this.voice?.stopVideo('screen');
     if (this.state.screen.sharing || this.state.screen.starting) this._setScreen({ sharing: false, starting: false });
   }
 
-  /** Watches clientId's screen share (one at a time). */
-  async watchScreen(clientId, quality = this.state.screen.quality || 'auto') {
-    const cur = this.state.screen.watching;
-    if (cur === clientId) return;
-    if (cur) await this.unwatchScreen();
-    await this._req('screen.subscribe', { client_id: clientId, quality });
-    this._setScreen({ watching: clientId, quality });
+  // ---- camera ----
+
+  /** Camera device etc. ({ cameraDeviceId }). */
+  setVideoSettings(v) {
+    this.videoSettings = v || {};
   }
 
-  async unwatchScreen() {
-    const id = this.state.screen.watching;
-    if (!id) return;
-    this._setScreen({ watching: 0 });
-    await this._req('screen.unsubscribe', { client_id: id }).catch(() => {});
+  _setCamera(patch) {
+    this._set({ camera: { ...this.state.camera, ...patch } });
   }
 
-  async setScreenQuality(quality) {
-    const id = this.state.screen.watching;
-    this._setScreen({ quality });
-    if (id) await this._req('screen.quality', { client_id: id, quality });
+  async startCamera() {
+    if (this.state.camera.sharing || this.state.camera.starting || !this.voice) return;
+    this._setCamera({ starting: true });
+    const c = CAMERA_CAPTURE;
+    const constraints = (deviceId) => ({
+      video: {
+        deviceId: deviceId ? { exact: deviceId } : undefined,
+        width: { ideal: c.width },
+        height: { ideal: c.height },
+        frameRate: { ideal: c.fps, max: c.fps },
+      },
+      audio: false,
+    });
+    let stream;
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints(this.videoSettings.cameraDeviceId));
+      } catch (e) {
+        if (!this.videoSettings.cameraDeviceId || (e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError')) throw e;
+        stream = await navigator.mediaDevices.getUserMedia(constraints('')); // saved camera unplugged
+      }
+    } catch (e) {
+      this._setCamera({ starting: false });
+      throw e;
+    }
+    const track = stream.getVideoTracks()[0];
+    track.contentHint = 'motion';
+    const s = track.getSettings();
+    let announced = false;
+    try {
+      await this._req('camera.start', {
+        simulcast: true,
+        width: Math.min(7680, s.width || c.width),
+        height: Math.min(4320, s.height || c.height),
+        fps: Math.max(1, Math.min(60, Math.round(s.frameRate || c.fps))),
+        stream_id: this.voice.videoStreamId('camera'),
+      });
+      announced = true;
+      await this.voice.startVideo('camera', track, CAMERA_ENCODINGS);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      this._setCamera({ starting: false });
+      if (announced) this._req('camera.stop').catch(() => {});
+      throw e;
+    }
+    this.localCamera = stream;
+    track.onended = () => this.stopCamera(); // camera unplugged
+    this._setCamera({ sharing: true, starting: false, stream });
   }
 
-  /** The viewer shows no picture: ask the sharer for a keyframe. */
-  requestKeyframe(clientId) {
-    this.client?.notify('screen.keyframe', { client_id: clientId });
+  stopCamera() {
+    if (!this.localCamera) return;
+    this._stopLocalCamera();
+    this._req('camera.stop').catch(() => {});
+  }
+
+  _stopLocalCamera() {
+    const s = this.localCamera;
+    if (!s) return;
+    this.localCamera = null;
+    s.getTracks().forEach((t) => t.stop());
+    this.voice?.stopVideo('camera');
+    this._setCamera({ sharing: false, starting: false, stream: null });
+  }
+
+  // ---- watching videos ----
+
+  /** Watches one video (a screen share or a camera); one at a time. */
+  async watch(kind, clientId, quality = this.lastQuality) {
+    const cur = this.state.watch;
+    if (cur && cur.kind === kind && cur.clientId === clientId) return;
+    if (cur) await this.unwatch();
+    await this._req(kind + '.subscribe', { client_id: clientId, quality });
+    this._set({ watch: { kind, clientId, quality } });
+  }
+
+  async unwatch() {
+    const w = this.state.watch;
+    if (!w) return;
+    this._set({ watch: null });
+    await this._req(w.kind + '.unsubscribe', { client_id: w.clientId }).catch(() => {});
+  }
+
+  async setWatchQuality(quality) {
+    const w = this.state.watch;
+    this.lastQuality = quality;
+    if (!w) return;
+    this._set({ watch: { ...w, quality } });
+    await this._req(w.kind + '.quality', { client_id: w.clientId, quality });
+  }
+
+  /** The viewer shows no picture: ask the publisher for a keyframe. */
+  requestKeyframe(kind, clientId) {
+    this.client?.notify(kind + '.keyframe', { client_id: clientId });
   }
 
   // ---- administration (§4.3, §9) ----

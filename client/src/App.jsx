@@ -15,10 +15,12 @@ import { VoiceControls } from './components/VoiceControls.jsx';
 import { ConnectDialog, TrustDialog } from './components/ConnectDialog.jsx';
 import { SettingsDialog } from './components/SettingsDialog.jsx';
 import { PromptDialog } from './components/Dialog.jsx';
-import { ScreenShareView, ShareDialog } from './components/ScreenShare.jsx';
+import { CameraPreview, ScreenShareView, ShareDialog } from './components/ScreenShare.jsx';
 import { ContextMenu } from './components/ContextMenu.jsx';
 import { BanDialog, ChannelDialog, ConfirmDialog, KickDialog, MoveChannelDialog, MoveClientDialog, ServerAdminDialog } from './components/AdminDialogs.jsx';
 import { channelMenu, clientMenu, serverMenu } from './lib/menus.js';
+import { VolumeSlider } from './components/VolumeSlider.jsx';
+import { checkForUpdate } from './lib/updates.js';
 import { IconKey, IconPlug, IconWarning } from './components/icons.jsx';
 
 const session = new Session();
@@ -67,12 +69,52 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
   const [toast, setToast] = useState(null);
   const [pttError, setPttError] = useState('');
   const [menu, setMenu] = useState(null); // { x, y, items }
+  const [update, setUpdate] = useState(null); // { version, install, progress, error }
+
+  // Look for a newer version shortly after start, then every 6 hours.
+  useEffect(() => {
+    let stopped = false;
+    const run = () =>
+      checkForUpdate()
+        .then((u) => !stopped && u && setUpdate((cur) => (cur?.installing ? cur : u)))
+        .catch((e) => console.warn('update check failed', e));
+    const first = setTimeout(run, 5000);
+    const every = setInterval(run, 6 * 3600 * 1000);
+    return () => {
+      stopped = true;
+      clearTimeout(first);
+      clearInterval(every);
+    };
+  }, []);
+  const installUpdate = () => {
+    if (!update || update.installing) return;
+    setUpdate({ ...update, installing: true, progress: 0, error: '' });
+    update
+      .install((p) => setUpdate((u) => ({ ...u, progress: p })))
+      .catch((e) => setUpdate((u) => ({ ...u, installing: false, error: String(e?.message || e) })));
+  };
   const audio = useMemo(() => audioSettings(settings), [settings]);
   const updateAudio = useCallback((patch) => updateSettings({ audio: { ...audio, ...patch } }), [audio, updateSettings]);
   const onMicLevel = useCallback((fn) => session.onMicLevel(fn), []);
-  const onKeyframe = useCallback((id) => session.requestKeyframe(id), []);
+  const onKeyframe = useCallback((kind, id) => session.requestKeyframe(kind, id), []);
+  useEffect(() => session.setVideoSettings(settings.video || {}), [settings.video]);
 
   useEffect(() => session.setAudioSettings(audio), [audio]);
+
+  // Local per-speaker volume / mute (by uid, survives reconnects).
+  const userAudio = useMemo(() => settings.userAudio || {}, [settings.userAudio]);
+  useEffect(() => session.setUserAudio(userAudio), [userAudio]);
+  const setUserAudio = useCallback(
+    (uid, patch, persist = true) => {
+      const cur = { volume: 1, muted: false, ...(userAudio[uid] || {}), ...patch };
+      const next = { ...userAudio };
+      if (cur.volume === 1 && !cur.muted) delete next[uid];
+      else next[uid] = cur;
+      if (persist) updateSettings({ userAudio: next });
+      else session.setUserAudio(next); // live while dragging the slider
+    },
+    [userAudio, updateSettings],
+  );
 
   // Tray menu follows the UI language.
   useEffect(() => {
@@ -213,8 +255,11 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
   const menuActions = {
     join: (ch) => onJoin(ch),
     open: (d) => setDialog(d),
-    watch: (id) => session.watchScreen(id).catch(fail),
+    watch: (kind, id) => session.watch(kind, id).catch(fail),
     privilegeToken: () => setDialog('privilege'),
+    userAudio: (c) => userAudio[c.uid] || {},
+    setUserAudio: (c, patch) => setUserAudio(c.uid, patch),
+    volumeSlider: (c) => <VolumeSlider initial={userAudio[c.uid]?.volume ?? 1} onChange={(v, persist) => setUserAudio(c.uid, { volume: v }, persist)} />,
     assignServerGroup: (c, g) => session.assignServerGroup(c.uid, g).then(() => showToast(t('admin.groupSet', { nick: c.nickname, group: t('group.' + g) }), 'ok'), fail),
     assignChannelGroup: (c, g) => session.assignChannelGroup(c.uid, c.channel_id, g).then(() => showToast(t('admin.groupSet', { nick: c.nickname, group: t('cgroup.' + g) }), 'ok'), fail),
   };
@@ -266,6 +311,23 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
         </span>
       </header>
 
+      {update && (
+        <div className="update-banner">
+          <span>
+            {update.error
+              ? t('update.failed', { error: update.error })
+              : update.installing
+                ? t('update.installing', { percent: Math.round((update.progress || 0) * 100) })
+                : t('update.available', { version: update.version })}
+          </span>
+          {!update.installing && (
+            <>
+              <button className="btn btn-sm btn-primary" onClick={installUpdate}>{t('update.install')}</button>
+              <button className="btn btn-sm" onClick={() => setUpdate(null)}>{t('update.later')}</button>
+            </>
+          )}
+        </div>
+      )}
       {import.meta.env.DEV && state.insecure && (
         <div className="dev-banner"><IconWarning /> {t('status.insecureDev')}</div>
       )}
@@ -279,8 +341,9 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
               selectedChannelId={selected}
               onSelect={setSelected}
               onJoin={onJoin}
-              onWatch={(id) => session.watchScreen(id).catch((e) => showToast(errorText(t, e)))}
+              onWatch={(kind, id) => session.watch(kind, id).catch((e) => showToast(errorText(t, e)))}
               onContextMenu={openMenu}
+              userAudio={userAudio}
             />
           ) : (
             <div className="empty-state">
@@ -296,12 +359,12 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
           )}
         </aside>
         <section className="right">
-          {connected && state.screen.watching ? (
+          {connected && state.watch ? (
             <ScreenShareView
               state={state}
-              clientId={state.screen.watching}
-              onClose={() => session.unwatchScreen()}
-              onQuality={(q) => session.setScreenQuality(q).catch((e) => showToast(errorText(t, e)))}
+              watch={state.watch}
+              onClose={() => session.unwatch()}
+              onQuality={(q) => session.setWatchQuality(q).catch((e) => showToast(errorText(t, e)))}
               onKeyframe={onKeyframe}
             />
           ) : connected && (
@@ -328,6 +391,13 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
         screen={state.screen}
         canShare={state.permissions.includes('screen.share')}
         onShare={() => (state.screen.sharing ? session.stopScreenShare() : setDialog('share'))}
+        camera={state.camera}
+        canCamera={state.permissions.includes('camera.share')}
+        onCamera={() =>
+          state.camera.sharing
+            ? session.stopCamera()
+            : session.startCamera().catch((e) => showToast(t('camera.failed', { error: e.name === 'NotAllowedError' ? t('camera.denied') : e.message || e.name })))
+        }
         onUpdate={onUpdateSelf}
         onSettings={() => setDialog('settings')}
       />
@@ -355,6 +425,8 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
           settings={settings}
           audio={audio}
           onAudio={updateAudio}
+          video={settings.video || {}}
+          onVideo={(patch) => updateSettings({ video: { ...(settings.video || {}), ...patch } })}
           pttError={pttError}
           identity={identity}
           onSettings={updateSettings}
@@ -362,6 +434,7 @@ function Main({ settings, updateSettings, identity, setIdentity }) {
           onClose={() => setDialog(null)}
         />
       )}
+      {connected && <CameraPreview stream={state.camera.stream} onStop={() => session.stopCamera()} />}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
       {dialog?.channelCreate !== undefined && (
         <ChannelDialog

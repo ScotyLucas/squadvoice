@@ -1,6 +1,6 @@
 [package]
 name = "squadvoice"
-version = "0.1.0"
+version = "0.2.0"
 description = "SquadVoice desktop client"
 edition = "2021"
 
@@ -23,3 +23,5 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 sha2 = "0.11.3"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"

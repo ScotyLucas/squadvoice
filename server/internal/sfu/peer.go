@@ -26,8 +26,11 @@ type peer struct {
 	allowed atomic.Bool
 
 	// guarded by SFU.mu
-	audio  *webrtc.TrackLocalStaticRTP // published microphone, nil until RTP arrives
-	screen *screenSource               // published screen, nil until RTP arrives
+	audio *webrtc.TrackLocalStaticRTP // published microphone, nil until RTP arrives
+	video map[string]*screenSource    // published videos by kind, created when RTP arrives
+	// videoKinds maps the client's msid stream id to a video kind
+	// (announced in screen.start / camera.start). Unknown = screen.
+	videoKinds map[string]string
 
 	// guarded by neg
 	neg            sync.Mutex
@@ -42,7 +45,7 @@ type peer struct {
 // trackKey identifies a forwarded track on a subscriber's connection.
 type trackKey struct {
 	pub  int
-	kind string // "audio" | "screen"
+	kind string // "audio" | "screen" | "camera"
 }
 
 type forwardedTrack struct {
@@ -63,7 +66,8 @@ func (s *SFU) AddPeer(id int, send func(t string, d any)) error {
 	if err != nil {
 		return err
 	}
-	p := &peer{id: id, sfu: s, pc: pc, send: send, forwarded: map[trackKey]*forwardedTrack{}}
+	p := &peer{id: id, sfu: s, pc: pc, send: send, forwarded: map[trackKey]*forwardedTrack{},
+		video: map[string]*screenSource{}, videoKinds: map[string]string{}}
 	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) { s.onTrack(p, remote) })
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		s.log.Debug("media connection state", "client_id", id, "state", st.String())
@@ -139,15 +143,26 @@ func (s *SFU) kickWorker() {
 	}
 }
 
-// RequestKeyframe asks the publisher for a keyframe of the screen layer the
-// subscriber watches (screen.keyframe; throttled).
-func (s *SFU) RequestKeyframe(subscriber, publisher int) {
+// SetVideoKind records which kind of video a client sends in the media
+// stream with the given msid stream id (from screen.start / camera.start).
+func (s *SFU) SetVideoKind(clientID int, streamID, kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.peers[clientID]; p != nil && streamID != "" && ValidVideoKind(kind) {
+		p.videoKinds[streamID] = kind
+		s.log.Debug("video stream announced", "client_id", clientID, "stream_id", streamID, "kind", kind)
+	}
+}
+
+// RequestKeyframe asks the publisher for a keyframe of the video layer the
+// subscriber watches (screen.keyframe / camera.keyframe; throttled).
+func (s *SFU) RequestKeyframe(subscriber, publisher int, kind string) {
 	p := s.peer(subscriber)
 	if p == nil {
 		return
 	}
 	p.neg.Lock()
-	f := p.forwarded[trackKey{publisher, "screen"}]
+	f := p.forwarded[trackKey{publisher, kind}]
 	p.neg.Unlock()
 	if f != nil {
 		f.screen.requestKeyframe()
@@ -197,12 +212,18 @@ func (s *SFU) onTrack(p *peer, remote *webrtc.TrackRemote) {
 
 func (s *SFU) onScreenTrack(p *peer, remote *webrtc.TrackRemote) {
 	s.mu.Lock()
-	if p.screen == nil {
-		p.screen = newScreenSource(p)
+	kind := p.videoKinds[remote.StreamID()]
+	if kind == "" {
+		kind = KindScreen // clients before 0.2 only send screens
 	}
-	src := p.screen
+	src := p.video[kind]
+	if src == nil {
+		src = newScreenSource(p, kind)
+		p.video[kind] = src
+	}
 	s.mu.Unlock()
-	s.log.Debug("receiving screen layer", "client_id", p.id, "rid", remote.RID(), "codec", remote.Codec().MimeType)
+	s.log.Debug("receiving video layer", "client_id", p.id, "kind", kind, "rid", remote.RID(), "codec", remote.Codec().MimeType,
+		"stream_id", remote.StreamID(), "track_id", remote.ID())
 	l := src.addLayer(remote)
 	s.kickWorker()
 	src.readLayer(l, remote)
@@ -237,9 +258,9 @@ func (s *SFU) reconcile() {
 				want[trackKey{pubID, "audio"}] = wantedTrack{audio: pub.audio}
 			}
 		}
-		for pubID, q := range s.desired.Screen[subID] {
-			if pub := s.peers[pubID]; pub != nil && pub.screen != nil && pubID != subID {
-				want[trackKey{pubID, "screen"}] = wantedTrack{screen: pub.screen, quality: q}
+		for vk, q := range s.desired.Video[subID] {
+			if pub := s.peers[vk.Pub]; pub != nil && pub.video[vk.Kind] != nil && vk.Pub != subID {
+				want[trackKey{vk.Pub, vk.Kind}] = wantedTrack{screen: pub.video[vk.Kind], quality: q}
 			}
 		}
 		sub.neg.Lock()
@@ -459,7 +480,7 @@ func (s *SFU) HandleCandidate(id int, c webrtc.ICECandidateInit) {
 	}
 }
 
-// ForwardedTracks returns "audio:<id>" / "screen:<id>" entries currently
+// ForwardedTracks returns "audio:<id>" / "screen:<id>" / "camera:<id>" entries currently
 // forwarded to a client (tests and diagnostics).
 func (s *SFU) ForwardedTracks(id int) []string {
 	p := s.peer(id)

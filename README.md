@@ -17,8 +17,12 @@ computer.
   in the background). Mute, deafen, speaking indicator, input/output device selection,
   echo cancellation and noise suppression.
 - Text chat per channel with history stored on the server, unread badges and links.
-- Screen sharing inside a channel. It uses simulcast (full/½/¼), so each viewer picks a quality
-  (or "auto"), with a fullscreen viewer.
+- Screen sharing and cameras inside a channel. Both use simulcast (full/½/¼), so each viewer
+  picks a quality (or "auto"), with a fullscreen viewer.
+- Per-speaker volume and "mute for me" (right-click a user), saved per identity.
+- Relay mode for servers behind CGNAT / double NAT: a small public machine forwards
+  everything through a tunnel your server opens (end-to-end encryption is kept).
+- The app updates itself: new versions are offered in the app and installed with one click.
 - Administration: create, edit, move and delete channels, channel passwords, talk power, kick
   (channel/server), timed or permanent bans (optionally by IP), server groups (Admin,
   Moderator, Guest), channel groups (Channel admin, Operator, Member), privilege tokens,
@@ -57,6 +61,7 @@ squadvoice-server start|stop|restart|status
 squadvoice-server add-firewall-rule     open port 9988 TCP + UDP (netsh, ufw or firewalld)
 squadvoice-server remove-firewall-rule
 squadvoice-server new-admin-token       issue a new one-time admin token
+squadvoice-server relay                 run as a relay on a public host (see docs/hosting.md)
 squadvoice-server version
   -config <path>     use another squadvoice.toml (default: next to the executable)
   -user <name>       Linux install: run the service as this user
@@ -140,13 +145,25 @@ part of release builds.
 
 ## Status and limits (v0.1)
 
-- No TURN/relay: the server must be directly reachable (see CGNAT in the hosting guide).
-- Screen sharing without system audio. Viewing happens in the main window (fullscreen
-  available).
-- Out of scope for now, with extension points in the protocol: camera, file upload, bots
-  and a web client.
+- Servers behind CGNAT need a relay on a machine with a public IP (see the hosting guide).
+- Screen sharing without system audio. One video is watched at a time, in the main window
+  (fullscreen available).
+- Out of scope for now, with extension points in the protocol: file upload, bots and a web
+  client.
 - The global push-to-talk key is reserved while connected (other apps don't receive it),
   so choose a key you don't type with.
+
+## Releasing
+
+Publishing a GitHub release with a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it
+builds the Windows client (signed for the in-app updater, plus `latest.json`) and the
+server binaries and attaches them to the release; `docker.yml` publishes the image. Bump
+the version in `client/package.json`, `client/src-tauri/tauri.conf.json`,
+`client/src-tauri/Cargo.toml` and `client/src/lib/platform.js` first.
+
+The updater signing key is a repository secret (`TAURI_SIGNING_PRIVATE_KEY`,
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`); its public half is in `tauri.conf.json`. Keep a
+backup of the private key: without it, installed clients can't receive updates.
 
 ## License
 

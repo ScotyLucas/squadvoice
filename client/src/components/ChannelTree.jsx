@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useT } from '../i18n/index.jsx';
 import { buildTree, clientsByChannel } from '../lib/session.js';
-import { IconChannel, IconChevron, IconHeadphonesOff, IconHome, IconLock, IconMicOff, IconMoon, IconScreen, IconServer, IconUser } from './icons.jsx';
+import { IconChannel, IconChevron, IconHeadphonesOff, IconHome, IconLock, IconMicOff, IconMoon, IconCamera, IconScreen, IconServer, IconUser, IconVolumeOff } from './icons.jsx';
 
 /**
  * TeamSpeak-style tree: server → channels → clients.
  * Double-click a channel to join it.
  */
-export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatch, onContextMenu }) {
+export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatch, onContextMenu, userAudio = {} }) {
   const t = useT();
   const tree = useMemo(() => buildTree(state.channels), [state.channels]);
   const members = useMemo(() => clientsByChannel(state.clients), [state.clients]);
@@ -24,7 +24,9 @@ export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatc
   const renderClient = (c, depth) => {
     const self = c.client_id === state.selfId;
     let statusIcon = null;
-    if (c.deafened) statusIcon = <IconHeadphonesOff className="status-icon off" />;
+    const local = self ? null : userAudio[c.uid];
+    if (local?.muted) statusIcon = <IconVolumeOff className="status-icon off" title={t('local.mutedHint')} />;
+    else if (c.deafened) statusIcon = <IconHeadphonesOff className="status-icon off" />;
     else if (c.muted) statusIcon = <IconMicOff className="status-icon off" />;
     else if (c.away) statusIcon = <IconMoon className="status-icon away" />;
     return (
@@ -42,12 +44,25 @@ export function ChannelTree({ state, selectedChannelId, onSelect, onJoin, onWatc
         {c.server_group !== 'guest' && <span className={`badge badge-${c.server_group}`}>{t('group.' + c.server_group)}</span>}
         {self && <span className="muted small">({t('tree.you')})</span>}
         <span className="spacer" />
+        {local && !local.muted && local.volume != null && local.volume !== 1 && (
+          <span className="muted small" title={t('local.volumeHint')}>{Math.round(local.volume * 100)}%</span>
+        )}
+        {c.camera_sharing && (
+          <button
+            className={`screen-badge ${state.watch?.kind === 'camera' && state.watch.clientId === c.client_id ? 'active' : ''}`}
+            title={self ? t('camera.youShare') : t('camera.watch', { nick: c.nickname })}
+            disabled={self || c.channel_id !== myChannel}
+            onClick={(e) => { e.stopPropagation(); onWatch?.('camera', c.client_id); }}
+          >
+            <IconCamera />
+          </button>
+        )}
         {c.screen_sharing && (
           <button
-            className={`screen-badge ${state.screen?.watching === c.client_id ? 'active' : ''}`}
+            className={`screen-badge ${state.watch?.kind === 'screen' && state.watch.clientId === c.client_id ? 'active' : ''}`}
             title={self ? t('screen.youShare') : t('screen.watch', { nick: c.nickname })}
             disabled={self || c.channel_id !== myChannel}
-            onClick={(e) => { e.stopPropagation(); onWatch?.(c.client_id); }}
+            onClick={(e) => { e.stopPropagation(); onWatch?.('screen', c.client_id); }}
           >
             <IconScreen />
           </button>

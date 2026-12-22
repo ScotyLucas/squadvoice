@@ -53,6 +53,7 @@ export function ContextMenu({ x, y, items, onClose }) {
       {items.map((it, i) => {
         if (it === 'separator') return <div key={i} className="menu-sep" />;
         if (it.section) return <div key={i} className="menu-section">{it.section}</div>;
+        if (it.custom) return <div key={i} className="menu-custom">{it.custom}</div>;
         return (
           <button
             key={i}

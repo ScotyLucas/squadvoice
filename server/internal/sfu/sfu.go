@@ -50,13 +50,28 @@ type State struct {
 	Audio map[int][]int
 	// Allowed says whose audio may be forwarded at all (not muted, talk power).
 	Allowed map[int]bool
-	// Screen maps a subscriber to the screen shares it watches and the
-	// requested quality ("high", "medium", "low", "auto").
-	Screen map[int]map[int]string
+	// Video maps a subscriber to the videos (screen shares, cameras) it
+	// watches and the requested quality ("high", "medium", "low", "auto").
+	Video map[int]map[VideoKey]string
+}
+
+// Video kinds.
+const (
+	KindScreen = "screen"
+	KindCamera = "camera"
+)
+
+// ValidVideoKind reports whether k is a video kind.
+func ValidVideoKind(k string) bool { return k == KindScreen || k == KindCamera }
+
+// VideoKey identifies one published video: whose and which kind.
+type VideoKey struct {
+	Pub  int
+	Kind string
 }
 
 func (st State) normalized() State {
-	out := State{Audio: map[int][]int{}, Screen: map[int]map[int]string{}}
+	out := State{Audio: map[int][]int{}, Video: map[int]map[VideoKey]string{}}
 	for sub, pubs := range st.Audio {
 		ps := slices.Clone(pubs)
 		slices.Sort(ps)
@@ -64,9 +79,9 @@ func (st State) normalized() State {
 			out.Audio[sub] = ps
 		}
 	}
-	for sub, m := range st.Screen {
+	for sub, m := range st.Video {
 		if len(m) > 0 {
-			out.Screen[sub] = maps.Clone(m)
+			out.Video[sub] = maps.Clone(m)
 		}
 	}
 	return out
@@ -74,7 +89,7 @@ func (st State) normalized() State {
 
 func (st State) equalRoutes(o State) bool {
 	return maps.EqualFunc(st.Audio, o.Audio, slices.Equal) &&
-		maps.EqualFunc(st.Screen, o.Screen, func(a, b map[int]string) bool { return maps.Equal(a, b) })
+		maps.EqualFunc(st.Video, o.Video, func(a, b map[VideoKey]string) bool { return maps.Equal(a, b) })
 }
 
 // Track describes one track forwarded to a client (media.tracks event).
@@ -98,7 +113,8 @@ type SFU struct {
 	apiMu    sync.RWMutex
 	api      *webrtc.API
 	publicIP string
-	mux      ice.UDPMux
+	mux      ice.UDPMux // baseMux, or baseMux + relay mux
+	baseMux  ice.UDPMux // the local UDP media port
 
 	mu      sync.Mutex
 	peers   map[int]*peer
@@ -126,7 +142,7 @@ func New(cfg Config) (*SFU, error) {
 		done:    make(chan struct{}),
 	}
 	mux := webrtc.NewICEUDPMux(slogFactory{cfg.Logger}.NewLogger("udpmux"), conn)
-	s.mux = mux
+	s.mux, s.baseMux = mux, mux
 	api, err := s.buildAPI(mux, cfg.PublicIP)
 	if err != nil {
 		mux.Close()
@@ -213,6 +229,23 @@ func (s *SFU) SetPublicIP(ip string) error {
 		return err
 	}
 	s.api, s.publicIP = api, ip
+	return nil
+}
+
+// AttachRelay adds the relay's media path (internal/relay): candidates with
+// the relay's public address are advertised in addition to the local ones.
+// Applies to connections created afterwards.
+func (s *SFU) AttachRelay(pc net.PacketConn) error {
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
+	relayMux := webrtc.NewICEUDPMux(slogFactory{s.log}.NewLogger("relaymux"), pc)
+	multi := ice.NewMultiUDPMuxDefault(s.baseMux, relayMux)
+	api, err := s.buildAPI(multi, s.publicIP)
+	if err != nil {
+		relayMux.Close()
+		return err
+	}
+	s.mux, s.api = multi, api
 	return nil
 }
 

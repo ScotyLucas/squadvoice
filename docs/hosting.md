@@ -182,6 +182,50 @@ not. SquadVoice v1 has no relay (TURN) server. Options:
 - Use a VPN/overlay network (e.g. WireGuard, Tailscale, ZeroTier) that all players join,
   and connect to the server's VPN address.
 
+### Relay: hosting behind CGNAT / double NAT
+
+If your server can't be reached from the internet (CGNAT, double NAT, no port forwarding
+possible), let it **connect out** to a SquadVoice **relay** on any machine with a public
+IP, e.g. a small VPS (the cheapest tier is enough for a squad; check the traffic
+allowance: all voice and video passes through it). Players connect to the relay; the
+relay forwards everything through a tunnel that your home server opens.
+
+- Signaling stays end-to-end encrypted between the players and your home server (the
+  relay forwards the TLS bytes and can't read them; players pin your server's
+  certificate as usual). Media stays DTLS-SRTP encrypted.
+- Players on your LAN can still connect to the home server directly.
+
+**1. On the public machine** (same program, `relay` command):
+
+```bash
+# binary
+./squadvoice-server-linux-amd64 relay              # ports: 9988 TCP+UDP (players), 9989 TCP (home server)
+# or Docker (data folder keeps the relay's key)
+docker run -d --name squadvoice-relay --restart unless-stopped --network host \
+  -v /srv/squadvoice-relay:/data ghcr.io/scotylucas/squadvoice-server:latest relay
+docker logs squadvoice-relay
+```
+
+Open **9988 TCP + UDP** and **9989 TCP** in the machine's firewall / cloud security group
+(`-relay-port` and `-control-port` change them). The relay prints a block like this:
+
+```toml
+[relay]
+  address = "<this host>:9989"
+  key = "svr1:...:..."
+```
+
+**2. On the home server**, add that block to `squadvoice.toml` (with the relay's public IP
+or DNS name as `<this host>`) and restart. The log shows
+`relay active: players can connect to <relay>:9988`. The connection is re-established
+automatically after interruptions.
+
+**3. Players** connect to the relay's address (`relay-host` or `relay-host:9988`). On first
+connect they confirm your **home server's** certificate fingerprint, as usual.
+
+The key both authenticates your server to the relay and pins the relay's certificate;
+keep it secret. A relay serves one home server.
+
 ### Public IP and voice
 
 The server tells clients which addresses to send media to: its local addresses, plus a

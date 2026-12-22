@@ -325,6 +325,8 @@ Moves are expressed as `channel.updated` (new `parent_id`) followed by
   "speaking": false,
   "screen_sharing": false,
   "screen": { "simulcast": true, "width": 1920, "height": 1080, "fps": 30 },
+  "camera_sharing": false,
+  "camera": { "simulcast": true, "width": 1280, "height": 720, "fps": 30 },
   "away": false,
   "away_message": ""
 }
@@ -349,8 +351,9 @@ Moves are expressed as `channel.updated` (new `parent_id`) followed by
 
 `client.updated` is used for nickname, mute/deafen, away, group, talk power and `can_talk`
 changes. `client.speaking` is separate because it is high frequency. Screen sharing
-changes are announced by `screen.started` / `screen.stopped` (§8); clients set
-`screen_sharing` / `screen` from those. `screen` is present only while sharing.
+changes are announced by `screen.started` / `screen.stopped` (§8), cameras by
+`camera.started` / `camera.stopped` (§8a); clients set `screen_sharing` / `screen` and
+`camera_sharing` / `camera` from those. `screen` / `camera` are present only while active.
 
 ### 5.3 Requests
 
@@ -502,7 +505,7 @@ channel are unsubscribed; its own screen share is stopped (`screen.stopped`).
 
 | Message | Kind | Payload |
 |---------|------|---------|
-| `screen.start` | req | `{ simulcast: bool, width, height, fps }` → `ok`. Permission `screen.share`. Then the client adds its video track and sends `rtc.offer`. Track encodings: rids `"h"` (full), `"m"` (½ scale), `"l"` (¼ scale) when `simulcast`. |
+| `screen.start` | req | `{ simulcast: bool, width, height, fps, stream_id? }` → `ok`. Permission `screen.share`. Then the client adds its video track and sends `rtc.offer`. Track encodings: rids `"h"` (full), `"m"` (½ scale), `"l"` (¼ scale) when `simulcast`. |
 | `screen.stop` | req | `{}` — client also removes the track and renegotiates. |
 | `screen.started` | event | `{ client_id, channel_id, simulcast, width, height, fps }` — to all clients (tree shows an icon). |
 | `screen.stopped` | event | `{ client_id }` |
@@ -531,6 +534,19 @@ Media details:
   `screen.share` (server-wide or via a channel group). `screen.start` limits:
   width 1–7680, height 1–4320, fps 1–60.
 - `screen.keyframe` notifications share the `rtc.*` rate limit.
+- `stream_id` is the msid stream id of the sender's video track. With screen and camera
+  both possible, the server uses it to tell which incoming video is which; a video whose
+  stream id was never announced is treated as a screen (clients before 0.2).
+
+## 8a. Camera
+
+Cameras work exactly like screen shares, with the prefix `camera.` instead of `screen.`:
+`camera.start` (permission `camera.share`, granted to every group by default),
+`camera.stop`, `camera.subscribe`, `camera.unsubscribe`, `camera.quality`,
+`camera.keyframe`, and the events `camera.started` / `camera.stopped`. Forwarded camera
+tracks use the stream id `c<client_id>-camera`. A client may have one screen share and one
+camera at the same time; the two are independent (separate subscriptions and qualities).
+Clients send 720p simulcast (`l` ¼, `m` ½, `h` full).
 - Subscriptions end without an event when the viewer changes channel; when the sharer
   changes channel or disconnects, `screen.stopped` is broadcast.
 
@@ -652,8 +668,6 @@ Other clients receive `client.left` with the same reason.
 
 ## 11. Extension points (not in v1)
 
-- **Camera**: kind `camera`, stream id `c<id>-camera`, `camera.start/stop/subscribe`
-  mirroring §8.
 - **File upload**: `file.*` messages over a separate HTTPS endpoint on the signaling port.
 - **Bots / web client**: same protocol; a web client connects with a CA-signed cert.
 - New permissions are additive strings; clients treat unknown permissions as opaque.

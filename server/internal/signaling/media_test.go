@@ -16,13 +16,15 @@ import (
 
 // fakeMedia records what the hub asks of the SFU.
 type fakeMedia struct {
-	mu        sync.Mutex
-	peers     map[int]func(string, any)
-	routes    map[int][]int
-	allowed   map[int]bool
-	offers    []int
-	screen    map[int]map[int]string
-	keyframes [][2]int
+	mu            sync.Mutex
+	peers         map[int]func(string, any)
+	routes        map[int][]int
+	allowed       map[int]bool
+	offers        []int
+	video         map[int]map[sfu.VideoKey]string
+	keyframes     [][2]int
+	keyframeKinds []string
+	kinds         map[string]string
 }
 
 func newFakeMedia() *fakeMedia { return &fakeMedia{peers: map[int]func(string, any){}} }
@@ -39,17 +41,26 @@ func (f *fakeMedia) RemovePeer(id int) {
 	defer f.mu.Unlock()
 	delete(f.peers, id)
 }
-func (f *fakeMedia) RequestKeyframe(sub, pub int) {
+func (f *fakeMedia) RequestKeyframe(sub, pub int, kind string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keyframes = append(f.keyframes, [2]int{sub, pub})
+	f.keyframeKinds = append(f.keyframeKinds, kind)
+}
+func (f *fakeMedia) SetVideoKind(id int, streamID, kind string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kinds == nil {
+		f.kinds = map[string]string{}
+	}
+	f.kinds[streamID] = kind
 }
 func (f *fakeMedia) SetState(st sfu.State) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.routes, f.allowed, f.screen = map[int][]int{}, maps.Clone(st.Allowed), map[int]map[int]string{}
-	for k, v := range st.Screen {
-		f.screen[k] = maps.Clone(v)
+	f.routes, f.allowed, f.video = map[int][]int{}, maps.Clone(st.Allowed), map[int]map[sfu.VideoKey]string{}
+	for k, v := range st.Video {
+		f.video[k] = maps.Clone(v)
 	}
 	for k, v := range st.Audio {
 		v = slices.Clone(v)

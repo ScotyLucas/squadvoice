@@ -254,8 +254,8 @@ func (h *Hub) moveLocked(s *session, to channels.Channel, reason string, by int)
 	}
 	// Screen sharing is per channel (§7.4): the own share ends, watched
 	// shares are unsubscribed.
-	h.stopScreenLocked(s)
-	clear(s.screenSubs)
+	h.stopAllVideoLocked(s)
+	clear(s.watching)
 	from := h.d.Presence.Set(s.id, to.ID)
 	s.channelGroup = cg
 	s.unlocked[to.ID] = true

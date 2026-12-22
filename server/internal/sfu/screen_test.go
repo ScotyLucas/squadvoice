@@ -39,7 +39,7 @@ type fwdHarness struct {
 
 func newHarness(t *testing.T, rids []string, quality string) *fwdHarness {
 	h := &fwdHarness{t: t, l: map[string]*layer{}}
-	h.src = newScreenSource(&peer{id: 7})
+	h.src = newScreenSource(&peer{id: 7}, KindScreen)
 	h.src.sendPLI = func(ssrc uint32) { h.plis = append(h.plis, ssrc) }
 	for i, rid := range rids {
 		l := &layer{rid: rid, ssrc: uint32(i + 1)}

@@ -6,7 +6,7 @@ import { AudioSettings } from './AudioSettings.jsx';
 
 const LANGUAGE_NAMES = { hu: 'Magyar', en: 'English' };
 
-export function SettingsDialog({ settings, audio, onAudio, pttError, identity, onSettings, onIdentity, onClose, initialTab = 'general' }) {
+export function SettingsDialog({ settings, audio, onAudio, video, onVideo, pttError, identity, onSettings, onIdentity, onClose, initialTab = 'general' }) {
   const t = useT();
   const [tab, setTab] = useState(initialTab);
   const [exported, setExported] = useState('');
@@ -56,7 +56,7 @@ export function SettingsDialog({ settings, audio, onAudio, pttError, identity, o
         </div>
       )}
 
-      {tab === 'audio' && <AudioSettings audio={audio} onAudio={onAudio} pttError={pttError} />}
+      {tab === 'audio' && <AudioSettings audio={audio} onAudio={onAudio} video={video} onVideo={onVideo} pttError={pttError} />}
 
       {tab === 'identity' && (
         <div className="form">

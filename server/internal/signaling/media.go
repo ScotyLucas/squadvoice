@@ -14,8 +14,10 @@ type Media interface {
 	RemovePeer(clientID int)
 	// SetState replaces the desired media routing.
 	SetState(st sfu.State)
-	// RequestKeyframe asks the sharer for a keyframe for one viewer.
-	RequestKeyframe(subscriber, publisher int)
+	// RequestKeyframe asks a publisher for a keyframe of a video for one viewer.
+	RequestKeyframe(subscriber, publisher int, kind string)
+	// SetVideoKind maps a client's msid stream id to a video kind.
+	SetVideoKind(clientID int, streamID, kind string)
 	HandleOffer(clientID int, sdp string, rev int)
 	HandleAnswer(clientID int, sdp string, rev int)
 	HandleCandidate(clientID int, c webrtc.ICECandidateInit)
@@ -48,17 +50,17 @@ func (h *Hub) syncMediaLocked() {
 	st := sfu.State{
 		Audio:   make(map[int][]int, len(h.sessions)),
 		Allowed: make(map[int]bool, len(h.sessions)),
-		Screen:  map[int]map[int]string{},
+		Video:   map[int]map[sfu.VideoKey]string{},
 	}
 	for id, s := range h.sessions {
 		st.Allowed[id] = !s.muted && !s.deafened && h.canTalkLocked(s)
 		ch := h.d.Presence.ChannelOf(id)
-		for pub, q := range s.screenSubs {
-			if o := h.sessions[pub]; o != nil && o.screen != nil && h.d.Presence.ChannelOf(pub) == ch {
-				if st.Screen[id] == nil {
-					st.Screen[id] = map[int]string{}
+		for vk, q := range s.watching {
+			if o := h.sessions[vk.Pub]; o != nil && o.video[vk.Kind] != nil && h.d.Presence.ChannelOf(vk.Pub) == ch {
+				if st.Video[id] == nil {
+					st.Video[id] = map[sfu.VideoKey]string{}
 				}
-				st.Screen[id][pub] = q
+				st.Video[id][vk] = q
 			}
 		}
 		if s.deafened {

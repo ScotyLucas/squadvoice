@@ -144,6 +144,8 @@ type clientInfo struct {
 	Speaking      bool        `json:"speaking"`
 	ScreenSharing bool        `json:"screen_sharing"`
 	Screen        *screenInfo `json:"screen,omitempty"`
+	CameraSharing bool        `json:"camera_sharing"`
+	Camera        *videoInfo  `json:"camera,omitempty"`
 	Away          bool        `json:"away"`
 	AwayMessage   string      `json:"away_message"`
 }
