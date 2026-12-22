@@ -1,0 +1,29 @@
+# SquadVoice server with Docker Compose on any Linux host (builds the image
+# from ../../server/Dockerfile).
+#
+#   mkdir -p data && sudo chown 568:568 data
+#   docker compose up -d --build
+#   docker compose logs -f        # fingerprint and admin token
+#
+# Host networking is recommended: WebRTC media and UPnP need the host's real
+# addresses. Ports: TCP 9988 (signaling), UDP 9987 (media).
+
+services:
+  squadvoice:
+    build: ../../server
+    image: squadvoice-server:0.1.0
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: Europe/Budapest
+    volumes:
+      - ./data:/data
+    stop_grace_period: 15s
+
+    # Alternative without host networking (e.g. if you must map ports):
+    # remove network_mode, add the ports below and set network.upnp = false in
+    # data/squadvoice.toml. Clients still reach media via the address they
+    # connect to.
+    # ports:
+    #   - "9988:9988/tcp"
+    #   - "9987:9987/udp"

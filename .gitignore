@@ -1,0 +1,13 @@
+# server
+server/dist/
+server/squadvoice.toml
+server/*.db*
+server/*.pem
+server/admin-token.txt
+server/logs/
+
+# client
+client/node_modules/
+client/dist/
+client/src-tauri/target/
+client/src-tauri/gen/

@@ -1,0 +1,8 @@
+dist/
+logs/
+*.db*
+*.pem
+*.toml
+admin-token.txt
+Dockerfile
+.dockerignore

@@ -1,0 +1,436 @@
+// Voice: one RTCPeerConnection to the server's SFU (docs/protocol.md §7).
+//
+// - Sends the microphone (Opus). Transmission is gated by voice activation or
+//   push-to-talk by toggling track.enabled (a disabled track sends silence,
+//   which Opus DTX turns into almost no traffic) plus `voice.speaking`.
+// - Plays every forwarded stream `c<client_id>-audio` through its own <audio>
+//   element (supports output device selection via setSinkId).
+// - Perfect negotiation: the client is the polite peer.
+import { LevelMonitor, captureMic } from './audio.js';
+
+// Screen share presets: "detail" keeps text sharp, "motion" favours frame rate.
+export const SCREEN_PRESETS = {
+  detail: { fps: 15, maxWidth: 1920, maxHeight: 1080, hint: 'detail', bitrates: { h: 2_500_000, m: 900_000, l: 300_000 } },
+  motion: { fps: 30, maxWidth: 1920, maxHeight: 1080, hint: 'motion', bitrates: { h: 4_000_000, m: 1_200_000, l: 400_000 } },
+};
+
+function screenEncodings(preset) {
+  const p = SCREEN_PRESETS[preset] || SCREEN_PRESETS.detail;
+  return [
+    { rid: 'l', scaleResolutionDownBy: 4, maxBitrate: p.bitrates.l, maxFramerate: p.fps },
+    { rid: 'm', scaleResolutionDownBy: 2, maxBitrate: p.bitrates.m, maxFramerate: p.fps },
+    { rid: 'h', scaleResolutionDownBy: 1, maxBitrate: p.bitrates.h, maxFramerate: p.fps },
+  ];
+}
+
+const VAD_HANGOVER_MS = 400; // keep transmitting this long after the level drops
+const PTT_RELEASE_DELAY_MS = 150; // don't cut off the last syllable
+
+export class VoiceEngine {
+  /**
+   * @param {object} o
+   * @param {(t:string, d?:object) => void} o.notify  sends a notification to the server
+   * @param {object[]} o.iceServers
+   * @param {number} o.mediaPort    server UDP media port (0 = voice unavailable)
+   * @param {string|null} o.serverIp IP the signaling connection reached
+   * @param {object} o.audio        audio settings (lib/audio.js)
+   * @param {(s:object) => void} o.onState
+   */
+  constructor({ notify, iceServers, mediaPort, serverIp, audio, onState }) {
+    this.notify = notify;
+    this.iceServers = iceServers || [];
+    this.mediaPort = mediaPort;
+    this.serverIp = serverIp;
+    this.audio = audio;
+    this.onState = onState;
+
+    this.pc = null;
+    this.stream = null; // local microphone stream
+    this.micTrack = null;
+    this.sender = null;
+    this.monitor = new LevelMonitor((db) => this._onLevel(db));
+    this.levelListeners = new Set();
+    this.level = -100;
+
+    this.muted = false;
+    this.deafened = false;
+    this.canTalk = true;
+    this.pttDown = false;
+    this.pttTimer = null;
+    this.vadOpen = false;
+    this.lastLoud = 0;
+    this.transmitting = false;
+    this.bitrate = 0;
+
+    this.makingOffer = false;
+    this.rev = 0;
+    this.queue = Promise.resolve();
+    this.extraCandidateAdded = false;
+    this.players = new Map(); // stream id -> { el, track }
+    this.screens = new Map(); // sharer client id -> { stream, track }
+    this.screenListeners = new Set();
+    this.screenSender = null; // our screen transceiver's sender (kept for reuse)
+    this.closed = false;
+
+    this.state = { status: 'starting', micError: null, transmitting: false };
+  }
+
+  _setState(patch) {
+    this.state = { ...this.state, ...patch };
+    this.onState(this.state);
+  }
+
+  async start() {
+    if (!this.mediaPort) {
+      this._setState({ status: 'unavailable' });
+      return;
+    }
+    // Chromium does not freeze a page that holds a Web Lock; this keeps
+    // voice working while the window is minimised for a long time.
+    navigator.locks
+      ?.request('squadvoice-voice', () => (this.closed ? null : new Promise((resolve) => (this.releaseLock = resolve))))
+      .catch(() => {});
+    try {
+      this.stream = await captureMic(this.audio);
+      this.micTrack = this.stream.getAudioTracks()[0] || null;
+    } catch (e) {
+      console.warn('microphone unavailable', e);
+      this._setState({ micError: e.name || String(e) });
+    }
+    if (this.closed) {
+      this._stopStream();
+      return;
+    }
+    if (this.micTrack) {
+      this.micTrack.enabled = false;
+      this.micTrack.onended = () => this._setState({ micError: 'NotReadableError' });
+      this.monitor.start(this.micTrack).catch((e) => console.warn('level monitor', e));
+    }
+
+    const pc = new RTCPeerConnection({
+      iceServers: this.iceServers,
+      iceTransportPolicy: 'all',
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
+    });
+    this.pc = pc;
+    if (this.micTrack) {
+      const tr = pc.addTransceiver(this.micTrack, { direction: 'sendrecv', streams: [this.stream] });
+      this.sender = tr.sender;
+    } else {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    }
+
+    pc.onnegotiationneeded = async () => {
+      try {
+        this.makingOffer = true;
+        await pc.setLocalDescription();
+        if (pc.signalingState !== 'have-local-offer') return;
+        this.notify('rtc.offer', { sdp: pc.localDescription.sdp, rev: ++this.rev });
+      } catch (e) {
+        console.error('negotiation failed', e);
+      } finally {
+        this.makingOffer = false;
+      }
+    };
+    pc.onicecandidate = ({ candidate }) => {
+      if (this.closed) return;
+      if (!candidate) this.notify('rtc.candidate', { candidate: null });
+      else this.notify('rtc.candidate', { candidate: candidate.candidate, sdp_mid: candidate.sdpMid, sdp_mline_index: candidate.sdpMLineIndex });
+    };
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === 'connected') {
+        this._setState({ status: 'connected' });
+        this._applyBitrate();
+      } else if (s === 'failed') this._setState({ status: 'failed' });
+      else if (s === 'disconnected') this._setState({ status: 'connecting' });
+    };
+    pc.ontrack = (ev) => this._onTrack(ev);
+    this._setState({ status: 'connecting' });
+  }
+
+  // ---- signaling ----
+
+  /** Handles rtc.offer / rtc.answer / rtc.candidate / media.tracks, in order. */
+  handleSignal(m) {
+    this.queue = this.queue.then(() => this._signal(m)).catch((e) => console.error('signal', m.t, e));
+  }
+
+  async _signal({ t, d }) {
+    const pc = this.pc;
+    if (!pc || this.closed || !d) return;
+    switch (t) {
+      case 'rtc.offer': {
+        // Polite peer: a colliding local offer is rolled back implicitly by
+        // setRemoteDescription; negotiationneeded re-offers our change later.
+        await pc.setRemoteDescription({ type: 'offer', sdp: d.sdp });
+        await pc.setLocalDescription();
+        this.notify('rtc.answer', { sdp: pc.localDescription.sdp, rev: d.rev });
+        break;
+      }
+      case 'rtc.answer':
+        if (d.rev !== this.rev || pc.signalingState !== 'have-local-offer') return; // stale
+        await pc.setRemoteDescription({ type: 'answer', sdp: d.sdp });
+        await this._addServerCandidate();
+        this._applyBitrate();
+        break;
+      case 'rtc.candidate':
+        if (d.candidate && pc.remoteDescription) {
+          await pc.addIceCandidate({ candidate: d.candidate, sdpMid: d.sdp_mid, sdpMLineIndex: d.sdp_mline_index }).catch(() => {});
+        }
+        break;
+      case 'media.tracks': {
+        const keep = new Set((d.tracks || []).map((x) => x.stream_id));
+        for (const id of [...this.players.keys()]) if (!keep.has(id)) this._removePlayer(id);
+        let changed = false;
+        for (const id of [...this.screens.keys()]) {
+          if (!keep.has(`c${id}-screen`)) {
+            this.screens.delete(id);
+            changed = true;
+          }
+        }
+        if (changed) this._emitScreens();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // The server advertises its LAN (and, if known, public) addresses. Add the
+  // address the signaling connection reached as well, so voice also works
+  // through manual port forwarding or DNS names (§7.1).
+  async _addServerCandidate() {
+    if (this.extraCandidateAdded || !this.serverIp || !/^\d+\.\d+\.\d+\.\d+$/.test(this.serverIp)) return;
+    const sdp = this.pc.remoteDescription?.sdp || '';
+    this.extraCandidateAdded = true;
+    if (sdp.includes(` ${this.serverIp} ${this.mediaPort} typ `)) return;
+    const mid = this.pc.getTransceivers().find((t) => t.mid != null)?.mid ?? '0';
+    await this.pc
+      .addIceCandidate({ candidate: `candidate:svsig 1 udp 1694498815 ${this.serverIp} ${this.mediaPort} typ host`, sdpMid: mid })
+      .catch((e) => console.warn('extra server candidate rejected', e));
+  }
+
+  // ---- playback ----
+
+  _onTrack(ev) {
+    const stream = ev.streams[0];
+    const screen = stream && ev.track.kind === 'video' && /^c(\d+)-screen$/.exec(stream.id);
+    if (screen) {
+      // A reused transceiver may now carry another sharer's screen.
+      for (const [id, s] of this.screens) if (s.track === ev.track) this.screens.delete(id);
+      this.screens.set(Number(screen[1]), { stream, track: ev.track });
+      this._emitScreens();
+      return;
+    }
+    if (!stream || ev.track.kind !== 'audio' || !/^c\d+-audio$/.test(stream.id)) return;
+    // A transceiver can be reused for another speaker: drop any player
+    // still attached to this track under its previous owner.
+    for (const [id, p] of this.players) if (p.track === ev.track && id !== stream.id) this._removePlayer(id);
+    if (this.players.has(stream.id)) return;
+    const el = new Audio();
+    el.autoplay = true;
+    el.srcObject = stream;
+    el.muted = this.deafened;
+    el.volume = this.audio.outputVolume ?? 1;
+    if (this.audio.outputDeviceId && el.setSinkId) el.setSinkId(this.audio.outputDeviceId).catch(() => {});
+    el.play().catch(() => {});
+    this.players.set(stream.id, { el, track: ev.track });
+  }
+
+  _removePlayer(id) {
+    const p = this.players.get(id);
+    if (!p) return;
+    p.el.pause();
+    p.el.srcObject = null;
+    this.players.delete(id);
+  }
+
+  // ---- screen sharing ----
+
+  _emitScreens() {
+    for (const fn of this.screenListeners) fn(this.screens);
+  }
+
+  /** Subscribes to the received screen streams (Map client id -> { stream }). */
+  onScreens(fn) {
+    this.screenListeners.add(fn);
+    fn(this.screens);
+    return () => this.screenListeners.delete(fn);
+  }
+
+  /**
+   * Sends a captured screen. The first share adds a sendonly video
+   * transceiver with simulcast layers (rids l/m/h); later shares reuse it via
+   * replaceTrack, so no renegotiation is needed.
+   */
+  async startScreen(stream, preset) {
+    if (!this.pc) throw new Error('voice is not connected');
+    const track = stream.getVideoTracks()[0];
+    track.contentHint = (SCREEN_PRESETS[preset] || SCREEN_PRESETS.detail).hint;
+    if (!this.screenSender) {
+      const tr = this.pc.addTransceiver(track, { direction: 'sendonly', streams: [stream], sendEncodings: screenEncodings(preset) });
+      this.screenSender = tr.sender;
+      return;
+    }
+    await this.screenSender.replaceTrack(track);
+    const p = this.screenSender.getParameters();
+    const enc = screenEncodings(preset);
+    (p.encodings || []).forEach((e) => {
+      const want = enc.find((x) => x.rid === e.rid) || enc[2];
+      e.maxBitrate = want.maxBitrate;
+      e.maxFramerate = want.maxFramerate;
+      e.active = true;
+    });
+    await this.screenSender.setParameters(p).catch((e) => console.warn('screen setParameters', e));
+  }
+
+  async stopScreen() {
+    if (this.screenSender && !this.closed) await this.screenSender.replaceTrack(null).catch(() => {});
+  }
+
+  // ---- transmission ----
+
+  _onLevel(db) {
+    this.level = db;
+    for (const fn of this.levelListeners) fn(db);
+    if (this.audio.mode !== 'vad') return;
+    const now = performance.now();
+    if (db >= this.audio.vadThreshold) {
+      this.lastLoud = now;
+      if (!this.vadOpen) {
+        this.vadOpen = true;
+        this._updateTx();
+      }
+    } else if (this.vadOpen && now - this.lastLoud > VAD_HANGOVER_MS) {
+      this.vadOpen = false;
+      this._updateTx();
+    }
+  }
+
+  /** Subscribes to the microphone level in dBFS (~50 updates/s). */
+  onLevel(fn) {
+    this.levelListeners.add(fn);
+    return () => this.levelListeners.delete(fn);
+  }
+
+  _updateTx() {
+    const open = this.audio.mode === 'ptt' ? this.pttDown : this.vadOpen;
+    const want = !!this.micTrack && !this.muted && !this.deafened && this.canTalk && open && !this.closed;
+    if (want === this.transmitting) return;
+    this.transmitting = want;
+    if (this.micTrack) this.micTrack.enabled = want;
+    this.notify('voice.speaking', { speaking: want });
+    this._setState({ transmitting: want });
+  }
+
+  setPTT(down) {
+    clearTimeout(this.pttTimer);
+    if (down) {
+      this.pttDown = true;
+      this._updateTx();
+    } else {
+      this.pttTimer = setTimeout(() => {
+        this.pttDown = false;
+        this._updateTx();
+      }, PTT_RELEASE_DELAY_MS);
+    }
+  }
+
+  setMuted(b) {
+    this.muted = b;
+    this._updateTx();
+  }
+
+  setDeafened(b) {
+    this.deafened = b;
+    for (const p of this.players.values()) p.el.muted = b;
+    this._updateTx();
+  }
+
+  setCanTalk(b) {
+    this.canTalk = b;
+    this._updateTx();
+  }
+
+  /** Opus bitrate of the current channel (bits/s). */
+  setBitrate(bps) {
+    this.bitrate = bps || 0;
+    this._applyBitrate();
+  }
+
+  _applyBitrate() {
+    if (!this.sender || !this.bitrate) return;
+    const p = this.sender.getParameters();
+    if (!p.encodings || !p.encodings.length) return; // not negotiated yet; retried later
+    if (p.encodings[0].maxBitrate === this.bitrate) return;
+    p.encodings[0].maxBitrate = this.bitrate;
+    this.sender.setParameters(p).catch((e) => console.warn('setParameters', e));
+  }
+
+  /** Applies changed audio settings without reconnecting. */
+  async applySettings(audio) {
+    const prev = this.audio;
+    this.audio = audio;
+    if (prev.mode !== audio.mode) {
+      this.vadOpen = false;
+      this.pttDown = false;
+      this._updateTx();
+    }
+    for (const p of this.players.values()) {
+      p.el.volume = audio.outputVolume ?? 1;
+      if (prev.outputDeviceId !== audio.outputDeviceId && p.el.setSinkId) p.el.setSinkId(audio.outputDeviceId || '').catch(() => {});
+    }
+    const recapture =
+      prev.inputDeviceId !== audio.inputDeviceId ||
+      prev.echoCancellation !== audio.echoCancellation ||
+      prev.noiseSuppression !== audio.noiseSuppression ||
+      prev.autoGainControl !== audio.autoGainControl;
+    if (recapture && this.pc && this.sender) await this._replaceMic();
+  }
+
+  async _replaceMic() {
+    let stream;
+    try {
+      stream = await captureMic(this.audio);
+    } catch (e) {
+      this._setState({ micError: e.name || String(e) });
+      return;
+    }
+    if (this.closed) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const track = stream.getAudioTracks()[0];
+    track.enabled = this.transmitting;
+    await this.sender.replaceTrack(track);
+    this._stopStream();
+    this.stream = stream;
+    this.micTrack = track;
+    this.monitor.setTrack(track);
+    this._setState({ micError: null });
+  }
+
+  _stopStream() {
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.micTrack = null;
+  }
+
+  stop() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.pttTimer);
+    this.monitor.stop();
+    for (const id of [...this.players.keys()]) this._removePlayer(id);
+    this.screens.clear();
+    this._emitScreens();
+    this.screenListeners.clear();
+    this.pc?.close();
+    this.pc = null;
+    this._stopStream();
+    this.levelListeners.clear();
+    this.releaseLock?.();
+  }
+}
