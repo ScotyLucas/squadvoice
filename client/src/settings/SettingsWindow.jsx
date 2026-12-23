@@ -14,6 +14,7 @@ import {
   Search,
   Trash2,
   User,
+  UserPlus,
   Users,
   Volume2,
   Wrench,
@@ -24,13 +25,15 @@ import { useSettings } from '../store/settings.js';
 import { useLayout } from '../store/layout.js';
 import { ACCENTS } from '../lib/appearance.js';
 import { listDevices } from '../lib/audio/index.js';
-import { formatShortcut } from '../lib/hotkey.js';
+import { HOTKEY_ACTIONS } from '../lib/hotkey.js';
 import { formatAddress } from '../lib/bookmarks.js';
 import { exportIdentity, importIdentity, regenerateIdentity } from '../lib/identity.js';
 import { SCREEN_PRESETS } from '../lib/voice.js';
 import { Slider, Switch } from '../ui/index.jsx';
 import { Row, Segmented, Soon } from './controls.jsx';
 import { AudioInputSection, AudioOutputSection, PerUserSection } from './AudioSections.jsx';
+import { HotkeysSection } from './HotkeyEditor.jsx';
+import { FriendsSection } from './FriendsSection.jsx';
 
 const LANGUAGE_NAMES = { hu: 'Magyar', en: 'English' };
 
@@ -40,7 +43,8 @@ const SECTIONS = [
   { id: 'audioInput', icon: Mic, items: ['inputDevice', 'inputGain', 'mode', 'threshold', 'pttKey', 'micTest', 'rnnoise', 'rnnoiseStrength', 'echoCancellation', 'autoGainControl', 'browserNs'] },
   { id: 'audioOutput', icon: Volume2, items: ['outputDevice', 'outputVolume', 'voiceVolume', 'soundboardVolume', 'notificationVolume', 'testSound'] },
   { id: 'perUser', icon: Users, items: ['perUser'] },
-  { id: 'hotkeys', icon: Keyboard, items: ['hotkeysSoon'] },
+  { id: 'friends', icon: UserPlus, items: ['friendName', 'friendCode', 'appearOffline', 'relays'] },
+  { id: 'hotkeys', icon: Keyboard, items: HOTKEY_ACTIONS.map((a) => a.id) },
   { id: 'soundboard', icon: Music, items: ['soundboardSoon'] },
   { id: 'notifications', icon: Bell, items: ['notificationsSoon'] },
   { id: 'screenShare', icon: Monitor, items: ['sharePreset', 'camera'] },
@@ -49,7 +53,7 @@ const SECTIONS = [
   { id: 'advanced', icon: Wrench, items: ['maxBitrate', 'jitterBuffer', 'exportSettings', 'importSettings', 'resetLayout', 'resetSettings'] },
 ];
 
-export function SettingsWindow({ initialSection = 'appearance', identity, onIdentity, bookmarks, onDeleteBookmark, pttError, onClose }) {
+export function SettingsWindow({ initialSection = 'appearance', identity, onIdentity, bookmarks, onDeleteBookmark, onClose }) {
   const t = useT();
   const [section, setSection] = useState(initialSection);
   const [query, setQuery] = useState('');
@@ -165,7 +169,6 @@ export function SettingsWindow({ initialSection = 'appearance', identity, onIden
               onIdentity={onIdentity}
               bookmarks={bookmarks}
               onDeleteBookmark={onDeleteBookmark}
-              pttError={pttError}
             />
           </div>
         </div>
@@ -242,21 +245,6 @@ function AppearanceSection() {
         </select>
       </Row>
     </>
-  );
-}
-
-function HotkeysSection() {
-  const t = useT();
-  const audio = useSettings((s) => s.settings.audio);
-  return (
-    <div data-setting="hotkeysSoon">
-      <Soon phase="C">
-        {t('settings.hotkeysSoon')}
-        <div className="mt-2">
-          {t('audio.pttKey')}: <b className="text-fg">{audio.pttKey ? formatShortcut(audio.pttKey) : '—'}</b> ({t('settings.section.audioInput')})
-        </div>
-      </Soon>
-    </div>
   );
 }
 
@@ -485,6 +473,7 @@ const SECTION_COMPONENTS = {
   audioInput: AudioInputSection,
   audioOutput: AudioOutputSection,
   perUser: PerUserSection,
+  friends: FriendsSection,
   hotkeys: HotkeysSection,
   soundboard: () => <SoonSection id="soundboardSoon" phase="D" text="settings.soundboardSoon" />,
   notifications: () => <SoonSection id="notificationsSoon" phase="F" text="settings.notificationsSoon" />,

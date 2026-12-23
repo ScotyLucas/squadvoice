@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { persistGet, persistSet } from '../lib/persist.js';
 import { loadJSON } from '../lib/storage.js';
 import { DEFAULT_AUDIO } from '../lib/audio/index.js';
+import { DEFAULT_RELAYS } from '../lib/p2p/nostr.js';
 
 export const DEFAULT_SETTINGS = {
   language: null, // null = system language
@@ -22,7 +23,8 @@ export const DEFAULT_SETTINGS = {
   screenShare: { preset: 'detail' },
   connection: { autoConnect: false, autoConnectBookmark: '', autoReconnect: true },
   notifications: {},
-  hotkeys: {},
+  friends: { displayName: '', appearOffline: false, relays: DEFAULT_RELAYS }, // lib/p2p/friends.js
+  hotkeys: {}, // action -> [binding, binding] (lib/hotkey.js)
   advanced: { maxBitrate: 0, jitterBufferMs: 0 }, // 0 = channel bitrate / automatic
 };
 
@@ -34,6 +36,12 @@ export function withDefaults(s) {
   for (const k of SECTIONS) {
     if (k === 'userAudio' || k === 'hotkeys') out[k] = { ...(s?.[k] || {}) };
     else out[k] = { ...DEFAULT_SETTINGS[k], ...(s?.[k] || {}) };
+  }
+  // 0.4: the push-to-talk key moved into the hotkey editor (also for imported 0.3 exports).
+  if ('pttKey' in out.audio) {
+    const { pttKey, ...audio } = out.audio;
+    out.audio = audio;
+    if (pttKey && !out.hotkeys.pushToTalk?.some(Boolean)) out.hotkeys = { ...out.hotkeys, pushToTalk: [pttKey, ''] };
   }
   return out;
 }
@@ -80,5 +88,6 @@ export async function loadSettings() {
     s = { ...s, audio: { ...s.audio, rnnoise: s.audio.noiseSuppression !== false, noiseSuppression: false } };
     persistSet('settings', withDefaults(s));
   }
+  if (s?.audio && 'pttKey' in s.audio) persistSet('settings', withDefaults(s)); // 0.4 migration, see withDefaults
   useSettings.setState({ settings: withDefaults(s), loaded: true });
 }

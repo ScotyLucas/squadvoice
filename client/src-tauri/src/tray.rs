@@ -59,3 +59,9 @@ pub fn tray_set_labels(
     items.show.set_text(show).map_err(|e| e.to_string())?;
     items.quit.set_text(quit).map_err(|e| e.to_string())
 }
+
+/// Brings the main window to the front (the "show window" hotkey).
+#[tauri::command]
+pub fn app_show_window(app: AppHandle) {
+    show_main(&app);
+}

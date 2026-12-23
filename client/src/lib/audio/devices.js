@@ -5,7 +5,6 @@ export const DEFAULT_AUDIO = {
   outputDeviceId: '',
   mode: 'vad', // 'vad' (voice activation) | 'ptt' (push-to-talk) | 'continuous'
   vadThreshold: -50, // dBFS, measured after noise suppression and gain
-  pttKey: '',
   inputGain: 0, // dB, -20..+20
   rnnoise: true, // RNNoise noise suppression (WASM)
   rnnoiseStrength: 100, // percent

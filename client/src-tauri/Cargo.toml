@@ -1,6 +1,6 @@
 [package]
 name = "squadvoice"
-version = "0.3.0"
+version = "0.4.0"
 description = "SquadVoice desktop client"
 edition = "2021"
 
@@ -26,3 +26,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-store = "2"
+
+[target.'cfg(windows)'.dependencies]
+# Low-level keyboard/mouse hook for global hotkeys (src/input.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

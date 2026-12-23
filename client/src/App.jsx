@@ -7,7 +7,11 @@ import { loadBookmarks, saveBookmarks, formatAddress } from './lib/bookmarks.js'
 import { probeFingerprint } from './lib/transport.js';
 import { isTauri } from './lib/platform.js';
 import { audioSettings, setOutputDevice, setOutputLevels } from './lib/audio/index.js';
-import { bindPushToTalk } from './lib/hotkey.js';
+import { bindingList, hotkeys } from './lib/hotkey.js';
+import { useHotkeyErrors } from './settings/HotkeyEditor.jsx';
+import { friends } from './lib/p2p/friends.js';
+import { FriendsPanel, friendName } from './components/FriendsPanel.jsx';
+import { CallPanel, IncomingCall } from './components/CallPanel.jsx';
 import { ChannelTree } from './components/ChannelTree.jsx';
 import { ChatPanel } from './components/ChatPanel.jsx';
 import { VoiceControls } from './components/VoiceControls.jsx';
@@ -20,7 +24,7 @@ import { channelMenu, clientMenu, serverMenu } from './lib/menus.js';
 import { VolumeSlider } from './components/VolumeSlider.jsx';
 import { checkForUpdate } from './lib/updates.js';
 import { IconKey, IconPlug, IconWarning } from './components/icons.jsx';
-import { Info, ListTree, MessageSquare, Monitor, Music, Settings as SettingsIcon } from 'lucide-react';
+import { Info, ListTree, MessageSquare, Monitor, Music, Phone, Settings as SettingsIcon, Users } from 'lucide-react';
 import { loadSettings, useSettings } from './store/settings.js';
 import { loadLayout, useLayout } from './store/layout.js';
 import { useApplyAppearance } from './lib/appearance.js';
@@ -75,9 +79,10 @@ function Main({ settings, identity, setIdentity }) {
   const [dialog, setDialog] = useState(null); // 'connect' | 'settings' | 'privilege' | {trust} | {joinPassword}
   const [selected, setSelected] = useState(0);
   const [toast, setToast] = useState(null);
-  const [pttError, setPttError] = useState('');
   const [menu, setMenu] = useState(null); // { x, y, items }
   const [update, setUpdate] = useState(null); // { version, install, progress, error }
+  const fstate = useSyncExternalStore(friends.subscribe, friends.getSnapshot);
+  const [openFriend, setOpenFriend] = useState(null); // pub of the open conversation
 
   // Look for a newer version shortly after start, then every 6 hours.
   useEffect(() => {
@@ -116,6 +121,25 @@ function Main({ settings, identity, setIdentity }) {
   useEffect(() => session.setVideoSettings(settings.video || {}), [settings.video]);
 
   useEffect(() => session.setAudioSettings(audio), [audio]);
+
+  // Friends and private calls (Nostr, no server needed).
+  const friendSettings = useMemo(
+    () => ({ ...settings.friends, displayName: settings.friends.displayName || settings.lastNickname }),
+    [settings.friends, settings.lastNickname],
+  );
+  const friendsStarted = useRef(null);
+  useEffect(() => {
+    if (!friendsStarted.current) friends.start(identity, friendSettings, audio).catch((e) => console.error('friends', e));
+    else if (friendsStarted.current !== identity) friends.restart(identity).catch((e) => console.error('friends', e));
+    friendsStarted.current = identity;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity]);
+  useEffect(() => friends.applySettings(friendSettings), [friendSettings]);
+  useEffect(() => friends.applyAudio(audio), [audio]);
+  const cs = fstate.call; // private call state (null when none)
+  const inCall = !!cs && cs.phase !== 'ended';
+  const callLive = inCall && cs.phase !== 'ringing';
+  const callFriend = cs ? fstate.friends[cs.peer] || { pub: cs.peer, nick: '' } : null;
 
   // Local per-speaker volume / mute (by uid, survives reconnects).
   const userAudio = useMemo(() => settings.userAudio || {}, [settings.userAudio]);
@@ -158,34 +182,132 @@ function Main({ settings, identity, setIdentity }) {
   const myChannel = self?.channel_id;
   const connected = state.status === 'connected';
 
-  // Global push-to-talk hotkey, registered while connected in PTT mode.
-  const pttActive = connected && audio.mode === 'ptt' && !!audio.pttKey;
-  const pttKey = audio.pttKey;
-  const pttBinding = useRef(null);
-  useEffect(() => {
-    if (!pttActive) {
-      setPttError('');
+  // Global hotkeys (Settings > Hotkeys). Bound while connected; "show
+  // window" always, push-to-talk only in push-to-talk mode.
+  const hotkeyAction = useRef(null);
+  hotkeyAction.current = (action, pressed) => {
+    const snap = session.getSnapshot();
+    const me = snap.clients[snap.selfId];
+    if (action === 'showWindow') {
+      if (pressed && isTauri) invoke('app_show_window').catch(() => {});
       return;
     }
-    let unbind = null;
-    let cancelled = false;
-    const chain = (pttBinding.current || Promise.resolve()).then(() =>
-      bindPushToTalk(pttKey, (down) => session.setPushToTalk(down)).then(
-        (u) => {
-          setPttError('');
-          if (cancelled) return u();
-          unbind = u;
-        },
-        (e) => !cancelled && setPttError(String(e?.message || e)),
-      ),
-    );
-    pttBinding.current = chain;
+    // During a private call the voice hotkeys control the call.
+    const call = friends.currentCall();
+    if (call && call.state.phase !== 'ringing' && call.state.phase !== 'ended') {
+      const c = call.state;
+      switch (action) {
+        case 'pushToTalk':
+          return call.setPTT(pressed);
+        case 'pushToMute':
+          if (pressed && !c.muted) {
+            hotkeyAction.callMuted = true;
+            call.setMuted(true);
+          } else if (!pressed && hotkeyAction.callMuted) {
+            hotkeyAction.callMuted = false;
+            call.setMuted(false);
+          }
+          return undefined;
+        case 'toggleMute':
+          return pressed && call.setMuted(!c.muted);
+        case 'toggleDeafen':
+          return pressed && call.setDeafened(!c.deafened);
+        case 'toggleCamera':
+          return pressed && callCamera();
+        case 'toggleScreenShare':
+          if (!pressed) return undefined;
+          if (c.screen) return call.stopVideo('screen');
+          // The screen picker needs a click: bring the window up.
+          if (isTauri) invoke('app_show_window').catch(() => {});
+          return undefined;
+        default:
+      }
+    }
+    if (snap.status !== 'connected' || !me) return;
+    const can = (p) => snap.permissions.includes(p);
+    switch (action) {
+      case 'pushToTalk':
+        session.setPushToTalk(pressed);
+        break;
+      case 'pushToMute':
+        // Muted while held; let go to restore (unless you were muted already).
+        if (pressed && !me.muted) {
+          hotkeyAction.pushMuted = true;
+          onUpdateSelf({ muted: true });
+        } else if (!pressed && hotkeyAction.pushMuted) {
+          hotkeyAction.pushMuted = false;
+          onUpdateSelf({ muted: false });
+        }
+        break;
+      case 'toggleMute':
+        if (pressed) onUpdateSelf({ muted: !me.muted });
+        break;
+      case 'toggleDeafen':
+        if (pressed) onUpdateSelf({ deafened: !me.deafened });
+        break;
+      case 'toggleAway':
+        if (pressed) onUpdateSelf({ away: !me.away });
+        break;
+      case 'toggleScreenShare':
+        if (!pressed || snap.voice.status !== 'connected' || snap.screen.starting) break;
+        if (snap.screen.sharing) session.stopScreenShare();
+        else if (can('screen.share')) {
+          // The screen picker needs a click: bring the window up with the share dialog.
+          if (isTauri) invoke('app_show_window').catch(() => {});
+          setDialog('share');
+        }
+        break;
+      case 'toggleCamera':
+        if (!pressed || snap.voice.status !== 'connected' || snap.camera.starting) break;
+        if (snap.camera.sharing) session.stopCamera();
+        else if (can('camera.share')) startCamera();
+        break;
+      default:
+    }
+  };
+  const hotkeyMap = settings.hotkeys;
+  const pttMode = audio.mode === 'ptt';
+  useEffect(() => {
+    const list = bindingList(hotkeyMap, (id) => id === 'showWindow' || ((connected || callLive) && (id !== 'pushToTalk' || pttMode)));
+    hotkeys.configure(list, (action, pressed) => hotkeyAction.current(action, pressed));
+  }, [hotkeyMap, connected, callLive, pttMode]);
+  useEffect(() => {
+    if (!connected || !pttMode) session.setPushToTalk(false);
+  }, [connected, pttMode]);
+
+  // A private call puts server voice on hold (muted + deafened) and restores it after.
+  const held = useRef(null);
+  useEffect(() => {
+    if (!callLive) return undefined;
+    const snap = session.getSnapshot();
+    const me = snap.clients[snap.selfId];
+    if (snap.status === 'connected' && me && !(me.muted && me.deafened)) {
+      held.current = { muted: !!me.muted, deafened: !!me.deafened };
+      session.updateSelf({ muted: true, deafened: true }).catch(() => {});
+    }
     return () => {
-      cancelled = true;
-      session.setPushToTalk(false);
-      pttBinding.current = chain.then(() => unbind?.());
+      const prev = held.current;
+      held.current = null;
+      if (prev && session.getSnapshot().status === 'connected') session.updateSelf(prev).catch(() => {});
     };
-  }, [pttActive, pttKey]);
+  }, [callLive]);
+
+  // Friend notices: requests, accepted requests, messages; incoming calls ask for attention.
+  useEffect(() => {
+    const n = fstate.notice;
+    if (!n || Date.now() - n.at > 5000) return;
+    if (n.kind === 'call') {
+      if (isTauri) import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().requestUserAttention(2)).catch(() => {});
+      return;
+    }
+    if (n.kind === 'message' && openFriend === n.pub) return;
+    showToast(t('friends.notice.' + n.kind, { name: n.nick || '?', text: n.text || '' }), 'ok');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fstate.notice]);
+
+  const hotkeyErrors = useHotkeyErrors();
+  const pttKeys = useMemo(() => (hotkeyMap.pushToTalk || []).filter(Boolean), [hotkeyMap]);
+  const pttError = pttKeys.map((k) => hotkeyErrors[k]).find(Boolean) || '';
 
   // The right panel follows your current channel.
   useEffect(() => {
@@ -296,6 +418,35 @@ function Main({ settings, identity, setIdentity }) {
   // Dialog actions close the dialog on success; errors stay in the dialog.
   const done = (p) => p.then(() => setDialog(null));
 
+  const callCamera = () => {
+    const call = friends.currentCall();
+    if (!call) return;
+    if (call.state.camera) return call.stopVideo('camera');
+    call.startCamera(settings.video?.cameraDeviceId).catch((e) => showToast(t('camera.failed', { error: e.name === 'NotAllowedError' ? t('camera.denied') : e.message || e.name })));
+  };
+  const callScreen = () => {
+    const call = friends.currentCall();
+    if (!call) return;
+    if (call.state.screen) return call.stopVideo('screen');
+    // Straight from the click: the screen picker needs a user gesture.
+    call.startScreen(settings.screenShare.preset || 'detail').catch((e) => e.name !== 'NotAllowedError' && showToast(t('screen.failed', { error: e.message || e.name })));
+  };
+  const friendsApi = useMemo(
+    () => ({
+      addFriend: (c) => friends.addFriend(c),
+      acceptRequest: (p) => friends.acceptRequest(p),
+      declineRequest: (p) => friends.declineRequest(p),
+      cancelRequest: (p) => friends.cancelRequest(p),
+      sendMessage: (p, text) => friends.sendMessage(p, text),
+      startCall: (p) => friends.startCall(p),
+      setViewing: (p) => friends.setViewing(p),
+    }),
+    [],
+  );
+
+  const startCamera = () =>
+    session.startCamera().catch((e) => showToast(t('camera.failed', { error: e.name === 'NotAllowedError' ? t('camera.denied') : e.message || e.name })));
+
   const onUpdateSelf = (fields) => session.updateSelf(fields).catch((e) => showToast(errorText(t, e)));
 
   const disconnectNotice = useMemo(() => {
@@ -363,7 +514,7 @@ function Main({ settings, identity, setIdentity }) {
       {toast && <div key={toast.key} className={`toast toast-${toast.tone}`} onClick={() => setToast(null)}>{toast.text}</div>}
 
       <AppLayout
-        visible={(id) => !hidden[id] && (id !== 'screen' || (connected && !!state.watch)) && (id !== 'chat' || connected)}
+        visible={(id) => !hidden[id] && (id !== 'screen' || (connected && !!state.watch)) && (id !== 'chat' || connected) && (id !== 'call' || !!cs)}
         panels={{
           tree: { title: t('panel.tree'), icon: ListTree, minSize: '120px', render: () => (
             <div className="left h-full overflow-auto">
@@ -416,6 +567,28 @@ function Main({ settings, identity, setIdentity }) {
             />
             </div>
           ) },
+          friends: { title: t('panel.friends'), icon: Users, minSize: '120px', render: () => (
+            <FriendsPanel
+              fstate={fstate}
+              api={friendsApi}
+              myName={friendSettings.displayName || t('friends.you')}
+              openPub={openFriend}
+              onOpenPub={setOpenFriend}
+              onRename={(f) => setDialog({ friendRename: f })}
+              onConfirmRemove={(f) => setDialog({ friendRemove: f })}
+            />
+          ) },
+          call: { title: t('panel.call'), icon: Phone, minSize: '160px', render: () => cs && (
+            <CallPanel
+              cs={cs}
+              call={friends.currentCall()}
+              friend={callFriend}
+              canVideo
+              onHangup={() => friends.hangup()}
+              onCamera={callCamera}
+              onShareScreen={callScreen}
+            />
+          ) },
           info: { title: t('panel.info'), icon: Info, render: () => <InfoPanel state={state} channelId={selected} /> },
           soundboard: { title: t('panel.soundboard'), icon: Music, render: () => <SoundboardPlaceholder /> },
           voice: { render: () => (
@@ -426,17 +599,14 @@ function Main({ settings, identity, setIdentity }) {
         voice={state.voice}
         audio={audio}
         pttError={pttError}
+        pttKeys={pttKeys}
         onMicLevel={onMicLevel}
         screen={state.screen}
         canShare={state.permissions.includes('screen.share')}
         onShare={() => (state.screen.sharing ? session.stopScreenShare() : setDialog('share'))}
         camera={state.camera}
         canCamera={state.permissions.includes('camera.share')}
-        onCamera={() =>
-          state.camera.sharing
-            ? session.stopCamera()
-            : session.startCamera().catch((e) => showToast(t('camera.failed', { error: e.name === 'NotAllowedError' ? t('camera.denied') : e.message || e.name })))
-        }
+        onCamera={() => (state.camera.sharing ? session.stopCamera() : startCamera())}
         onUpdate={onUpdateSelf}
         onSettings={() => setDialog({ settings: 'audioInput' })}
       />
@@ -470,7 +640,6 @@ function Main({ settings, identity, setIdentity }) {
           onIdentity={setIdentity}
           bookmarks={bookmarks}
           onDeleteBookmark={deleteBookmark}
-          pttError={pttError}
           onClose={() => setDialog(null)}
         />
       )}
@@ -543,6 +712,35 @@ function Main({ settings, identity, setIdentity }) {
             setDialog(null);
             // Called directly from the click: the screen picker needs a user gesture.
             session.startScreenShare(preset).catch((e) => showToast(t('screen.failed', { error: e.message || e.name })));
+          }}
+        />
+      )}
+      {cs && !cs.outgoing && cs.phase === 'ringing' && (
+        <IncomingCall friend={callFriend} onAccept={() => friends.accept()} onReject={() => friends.reject()} />
+      )}
+      {dialog?.friendRename && (
+        <PromptDialog
+          title={t('friends.renameTitle', { name: friendName(dialog.friendRename) })}
+          label={t('friends.renameLabel')}
+          initial={dialog.friendRename.alias || ''}
+          submitLabel={t('friends.renameSave')}
+          onClose={() => setDialog(null)}
+          onSubmit={(alias) => {
+            friends.renameFriend(dialog.friendRename.pub, alias);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog?.friendRemove && (
+        <ConfirmDialog
+          title={t('friends.removeTitle', { name: friendName(dialog.friendRemove) })}
+          text={t('friends.removeText')}
+          confirmLabel={t('friends.remove')}
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            friends.removeFriend(dialog.friendRemove.pub);
+            if (openFriend === dialog.friendRemove.pub) setOpenFriend(null);
+            setDialog(null);
           }}
         />
       )}

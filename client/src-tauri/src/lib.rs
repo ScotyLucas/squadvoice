@@ -1,3 +1,4 @@
+mod input;
 mod storage;
 mod tray;
 mod ws;
@@ -5,8 +6,8 @@ mod ws;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // Global push-to-talk: the hotkey is registered from JS, which also
-        // receives the press/release events.
+        // Global hotkeys: on Windows a low-level hook (input.rs); the
+        // global-shortcut plugin is the keyboard-only fallback elsewhere.
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Links in chat open in the system browser.
         .plugin(tauri_plugin_opener::init())
@@ -28,6 +29,8 @@ pub fn run() {
             storage::app_file_read,
             storage::app_file_write,
             tray::tray_set_labels,
+            tray::app_show_window,
+            input::input_set_bindings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SquadVoice");

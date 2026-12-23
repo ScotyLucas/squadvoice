@@ -8,11 +8,13 @@ import { create } from 'zustand';
 import { persistGet, persistSet } from '../lib/persist.js';
 
 export const ZONES = ['left', 'center', 'right', 'bottom', 'bar'];
-export const PANELS = ['tree', 'chat', 'screen', 'info', 'soundboard', 'voice'];
+export const PANELS = ['tree', 'friends', 'chat', 'call', 'screen', 'info', 'soundboard', 'voice'];
 
 // Where each panel may be docked.
 export const DOCKABLE = {
   tree: ['left', 'center', 'right'],
+  friends: ['left', 'center', 'right', 'bottom'],
+  call: ['left', 'center', 'right', 'bottom'],
   chat: ['left', 'center', 'right', 'bottom'],
   screen: ['left', 'center', 'right', 'bottom'],
   info: ['left', 'center', 'right', 'bottom'],
@@ -25,20 +27,20 @@ const empty = () => ({ left: [], center: [], right: [], bottom: [], bar: [] });
 export const PRESETS = {
   // Channel tree left, info right, chat across the bottom (TeamSpeak 3 style).
   classic: {
-    zones: { ...empty(), left: ['tree'], center: ['screen'], right: ['info', 'soundboard'], bottom: ['chat'], bar: ['voice'] },
+    zones: { ...empty(), left: ['tree', 'friends'], center: ['call', 'screen'], right: ['info', 'soundboard'], bottom: ['chat'], bar: ['voice'] },
     hidden: { soundboard: true },
     sizes: { 'cols:left,right': { left: 32, right: 68 }, 'cols:left,center,right': { left: 26, center: 46, right: 28 }, 'rows:top,bottom,bar': { top: 60, bottom: 33, bar: 7 } },
   },
   // Chat takes the space; the tree on the left (the 0.1/0.2 layout).
   chat: {
-    zones: { ...empty(), left: ['tree', 'info'], center: ['screen', 'chat'], right: ['soundboard'], bar: ['voice'] },
+    zones: { ...empty(), left: ['tree', 'friends', 'info'], center: ['call', 'screen', 'chat'], right: ['soundboard'], bar: ['voice'] },
     hidden: { info: true, soundboard: true },
     sizes: { 'cols:left,center': { left: 34, center: 66 } },
   },
   // Just the tree and the voice bar (chat, info hidden); watching a screen
   // share still opens the viewer.
   compact: {
-    zones: { ...empty(), left: ['tree'], center: ['screen', 'chat', 'info'], right: ['soundboard'], bar: ['voice'] },
+    zones: { ...empty(), left: ['tree', 'friends'], center: ['call', 'screen', 'chat', 'info'], right: ['soundboard'], bar: ['voice'] },
     hidden: { chat: true, info: true, soundboard: true },
     sizes: {},
   },

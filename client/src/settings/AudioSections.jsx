@@ -4,7 +4,7 @@ import { Headphones, Play, Square, Trash2 } from 'lucide-react';
 import { useT } from '../i18n/index.jsx';
 import { useSettings } from '../store/settings.js';
 import { MicPipeline, canSelectOutput, listDevices, playTestSound } from '../lib/audio/index.js';
-import { formatShortcut, shortcutFromEvent } from '../lib/hotkey.js';
+import { HotkeyRow } from './HotkeyEditor.jsx';
 import { LevelMeter } from '../components/LevelMeter.jsx';
 import { Slider, Switch } from '../ui/index.jsx';
 import { RangeRow, Row, Segmented, percent } from './controls.jsx';
@@ -40,39 +40,7 @@ function DeviceSelect({ value, onChange, devices, kind, disabled }) {
   );
 }
 
-/** Push-to-talk key capture (phase C replaces this with the hotkey editor). */
-function PttKey({ value, onChange, error }) {
-  const t = useT();
-  const [listening, setListening] = useState(false);
-  useEffect(() => {
-    if (!listening) return undefined;
-    const onKey = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.code === 'Escape') return setListening(false);
-      const s = shortcutFromEvent(e);
-      if (!s) return; // only modifiers so far
-      setListening(false);
-      onChange(s);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [listening, onChange]);
-  return (
-    <Row id="pttKey" label={t('audio.pttKey')} hint={error ? <span className="text-danger">{t('audio.pttRegisterError', { error })}</span> : t('audio.pttHint')}>
-      <button type="button" className={`btn ${listening ? 'listening' : ''}`} onClick={() => setListening((l) => !l)}>
-        {listening ? t('audio.pressKey') : value ? formatShortcut(value) : t('audio.setKey')}
-      </button>
-      {value && !listening && (
-        <button type="button" className="btn" onClick={() => onChange('')}>
-          {t('audio.clearKey')}
-        </button>
-      )}
-    </Row>
-  );
-}
-
-export function AudioInputSection({ pttError }) {
+export function AudioInputSection() {
   const t = useT();
   const [audio, set] = useAudio();
   const [devices, refreshDevices] = useDevices();
@@ -151,7 +119,7 @@ export function AudioInputSection({ pttError }) {
         )}
       </Row>
 
-      {audio.mode === 'ptt' && <PttKey value={audio.pttKey} onChange={(pttKey) => set({ pttKey })} error={pttError} />}
+      {audio.mode === 'ptt' && <HotkeyRow action="pushToTalk" label={t('settings.item.pttKey')} hint={t('audio.pttHint')} />}
 
       <Row id="micTest" label={t('settings.item.micTest')} hint={t('audio.micTestHint')}>
         <button type="button" className={`btn ${loopback ? 'btn-primary' : ''}`} onClick={() => setLoopback((l) => !l)} aria-pressed={loopback}>

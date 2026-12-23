@@ -4,7 +4,7 @@ import { LevelMeter } from './LevelMeter.jsx';
 import { IconHeadphones, IconHeadphonesOff, IconMic, IconMicOff, IconMoon, IconScreen, IconSettings, IconWarning, IconCamera } from './icons.jsx';
 
 /** Bottom bar: own identity, voice status, mute / deafen / away. */
-export function VoiceControls({ self, connected, voice, audio, pttError, screen, canShare, onShare, camera, canCamera, onCamera, onMicLevel, onUpdate, onSettings }) {
+export function VoiceControls({ self, connected, voice, audio, pttError, pttKeys = [], screen, canShare, onShare, camera, canCamera, onCamera, onMicLevel, onUpdate, onSettings }) {
   const t = useT();
   const muted = !!self?.muted;
   const deafened = !!self?.deafened;
@@ -21,9 +21,10 @@ export function VoiceControls({ self, connected, voice, audio, pttError, screen,
     else if (deafened) status = t('voice.deafened');
     else if (muted) status = t('voice.muted');
     else if (audio.mode === 'ptt') {
-      if (pttError) [status, warn] = [t('voice.pttError', { key: formatShortcut(audio.pttKey) }), true];
-      else if (!audio.pttKey) [status, warn] = [t('voice.pttNoKey'), true];
-      else status = t('voice.pttHint', { key: formatShortcut(audio.pttKey) });
+      const keys = pttKeys.map(formatShortcut).join(t('voice.pttOr'));
+      if (!pttKeys.length) [status, warn] = [t('voice.pttNoKey'), true];
+      else if (pttError) [status, warn] = [t('voice.pttError', { key: keys }), true];
+      else status = t('voice.pttHint', { key: keys });
     } else status = t(audio.mode === 'continuous' ? 'voice.continuousActive' : 'voice.vadActive');
   }
   const showMeter = connected && voice.status === 'connected' && !voice.micError && !muted && !deafened;

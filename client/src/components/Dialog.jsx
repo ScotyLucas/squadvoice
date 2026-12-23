@@ -22,9 +22,9 @@ export function Dialog({ title, onClose, children, footer, width = 460, tone }) 
 }
 
 /** Simple one-field prompt. onSubmit may return a promise; a rejection shows its message. */
-export function PromptDialog({ title, text, label, type = 'text', submitLabel, onSubmit, onClose }) {
+export function PromptDialog({ title, text, label, type = 'text', submitLabel, initial = '', onSubmit, onClose }) {
   const t = useT();
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(initial);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (e) => {
